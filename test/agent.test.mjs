@@ -72,6 +72,12 @@ test('notarize: refused credentials are not retried', () => {
   assert.equal(calls.filter((c) => c === 'notarytool submit').length, 1);
 });
 
+test('notarize: Apple\'s daily limit is named, and not retried', () => {
+  const { run, calls } = fake(() => ({ status: 1, stdout: '', stderr: 'Error: HTTP status code: 429. Too many notarizations. Exceeded daily limit for notarizations. Try again in 0:00:10.' }));
+  assert.throws(() => notarize('/x/App.app', { run, env, sleep: () => assert.fail('slept') }), (e) => /daily notarization limit/.test(e.message) && !/dropped network/.test(e.message));
+  assert.equal(calls.filter((c) => c === 'notarytool submit').length, 1);
+});
+
 test('notarize: polls info until Accepted without --wait, and a poll that times out names the id', () => {
   let polls = 0;
   const f = fake(() => ({ status: 0, stdout: JSON.stringify({ id: 'p1' }) }), () => ({ status: 0, stdout: JSON.stringify({ status: ++polls < 3 ? 'In Progress' : 'Accepted' }) }));

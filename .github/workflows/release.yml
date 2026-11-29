@@ -5,7 +5,9 @@ name: Release
 on:
   push:
     branches: [main]
-    paths-ignore: ['**/*.md', 'docs/**']
+    # upstream-sources.lock.json only pins Ouro UI for a test, so a pin bump changes nothing shipped; releasing it spent
+    # one of Apple's daily notarizations per bump (limit hit 2026-11-29).
+    paths-ignore: ['**/*.md', 'docs/**', 'upstream-sources.lock.json']
     tags: ['v*']
   workflow_dispatch:
     inputs:
