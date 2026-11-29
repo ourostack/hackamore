@@ -95,6 +95,8 @@ export function notaryAuth(env = process.env) {
 const RETRIES = 3;
 const BACKOFF_MS = [5000, 15000, 45000];
 const AUTH_FAILURE = /\b(401|403)\b|unauthori[sz]ed|invalid credentials|not authorized/i;
+// Apple's per-team daily notarization limit: retrying within the run only spends more of it.
+const DAILY_LIMIT = /too many notarizations|daily limit for notarizations/i;
 const sleepSync = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 
 export function notarize(app, { run = sh, env = process.env, sleep = sleepSync, now = Date.now } = {}) {
@@ -114,7 +116,7 @@ export function notarize(app, { run = sh, env = process.env, sleep = sleepSync, 
     j = parse(n);
     if (j.id) { id = j.id; break; }
     last = `attempt ${attempt}/${tries}: exit ${n.status ?? 'none'}${n.signal ? ` (${n.signal})` : ''}, ${outText(n).slice(0, 300) || 'no output'}`;
-    if (AUTH_FAILURE.test(outText(n)) || attempt === tries) break;
+    if (AUTH_FAILURE.test(outText(n)) || DAILY_LIMIT.test(outText(n)) || attempt === tries) break;
     sleep(BACKOFF_MS[attempt - 1] ?? 45000);
   }
   if (id) {
@@ -132,8 +134,10 @@ export function notarize(app, { run = sh, env = process.env, sleep = sleepSync, 
     const text = String(n.stderr || n.stdout || '').trim().slice(0, 600);
     if (!j.status) {
       const auth401 = AUTH_FAILURE.test(text);
+      const daily = DAILY_LIMIT.test(text);
       throw new Error(`notarization got no verdict from Apple (notarytool exit ${n.status ?? 'none'}${n.signal ? `, ${n.signal}` : ''}; stderr/stdout: ${text || 'empty'}; submission id: ${j.id || 'none'}). `
-        + (auth401 ? 'Apple refused the credentials, so it was not retried. Fix: check APPLE_API_KEY_ID, APPLE_API_ISSUER and the key (API_KEY_P8) are current. '
+        + (daily ? 'Apple\'s daily notarization limit for this team is used up, so it was not retried. Fix: release again after the limit resets (it counts per day), and release less often: one notarized build per change that alters the agent. '
+          : auth401 ? 'Apple refused the credentials, so it was not retried. Fix: check APPLE_API_KEY_ID, APPLE_API_ISSUER and the key (API_KEY_P8) are current. '
           : `That is usually a dropped network, a timeout or an Apple 5xx; it was tried ${tries} times (${last}). Fix: rerun the failed job; if it keeps failing, check https://developer.apple.com/system-status/. `)
         + 'To look further, run `xcrun notarytool history` with the same credentials. To keep working, ship the signed, un-notarized build with `hackamore agent build --developer-id` (no --notarize).');
     }

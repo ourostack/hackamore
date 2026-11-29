@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Apple's daily notarization limit is named as such and not retried, instead of being reported as a dropped network. A push that only moves the Ouro UI pin (`upstream-sources.lock.json`) no longer cuts a release, so it doesn't spend a notarization.
 - Optional words are declared in `actions/hackamore.actions.mts` and generated (ouro-actions v0.17.7): `ls [<app>]`, `gate [<action>]` (check, wait, init, pre, post, show) and `agent [<action>]` (status, install, build, grant). The kit no longer patches words in.
 - Breaking for library users: `do`'s JSON input is the word `inputJson` (it was the word `input`, shown as `[<input>]`), so `cmdUiReins('do', …)` reads `inputJson`. The generator reserves `input` as an App Intent member name, so the field can't keep that name. An unknown flag spelt as a word (`agent --install`) names the word as its fix.
 - Every command is declared in `actions/hackamore.actions.mts` (now including `agent` and `wire`), and the kit parses every command line. The legacy dispatch table, the pass-through dispatcher and `parseUiArgs` are gone. Flags and exit codes are unchanged.
