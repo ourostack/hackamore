@@ -1,5 +1,5 @@
 {
-  "generator": "ouro-actions 1.15.4",
+  "generator": "ouro-actions 1.16.0",
   "set": "hackamore",
   "tools": [
     {
@@ -99,7 +99,7 @@
     {
       "name": "do",
       "title": "Run one action on an app",
-      "description": "Run one action on an app on this Mac, which other people may see, and read the screen after it. A person says yes first.",
+      "description": "Run one action on an app on this Mac, which other people may see, and read the screen after it.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -137,16 +137,13 @@
       },
       "annotations": {
         "readOnlyHint": false,
-        "consequentialHint": true
-      },
-      "_meta": {
-        "ouro.bot/confirm": "Run one action (click, set_value, type_text, press_key, menu, scroll, perform, open_app, activate) on an app and get the screen after it."
+        "consequentialHint": false
       }
     },
     {
       "name": "batch",
       "title": "Run many actions on an app",
-      "description": "Run a list of steps on an app on this Mac, which other people may see. A person says yes first.",
+      "description": "Run a list of steps on an app on this Mac, which other people may see.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -180,16 +177,13 @@
       },
       "annotations": {
         "readOnlyHint": false,
-        "consequentialHint": true
-      },
-      "_meta": {
-        "ouro.bot/confirm": "Run many steps on an app in one call; the run stops at the first refusal or unmet check."
+        "consequentialHint": false
       }
     },
     {
       "name": "journey",
       "title": "Replay a recorded journey",
-      "description": "Replay a recorded journey of steps on an app on this Mac, which other people may see. A person says yes first.",
+      "description": "Replay a recorded journey of steps on an app on this Mac, which other people may see.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -205,10 +199,7 @@
       },
       "annotations": {
         "readOnlyHint": false,
-        "consequentialHint": true
-      },
-      "_meta": {
-        "ouro.bot/confirm": "Replay a journey recorded with --record as one batch."
+        "consequentialHint": false
       }
     },
     {
@@ -265,7 +256,7 @@
     {
       "name": "wire",
       "title": "Serve one request for another Mac",
-      "description": "Serve one JSON request line from stdin for another Mac that drives this one with --via, which other people may see. A person says yes first.",
+      "description": "Serve one JSON request line from stdin for another Mac that drives this one with --via, which other people may see.",
       "inputSchema": {
         "type": "object",
         "properties": {},
@@ -274,10 +265,7 @@
       },
       "annotations": {
         "readOnlyHint": false,
-        "consequentialHint": true
-      },
-      "_meta": {
-        "ouro.bot/confirm": "Serve one request: read a JSON line from stdin and print the reply line. This is what --via runs on the other Mac."
+        "consequentialHint": false
       }
     }
   ],
