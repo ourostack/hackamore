@@ -54,10 +54,11 @@ export const doctorRead = defineAction({
 
 export const doAction = defineAction({
   id: "do",
-  consent: "consequential",
+  consent: "write",
+  reaches: "others",
   label: "Run one action on an app",
   description: "Run one action (click, set_value, type_text, press_key, menu, scroll, perform, open_app, activate) on an app and get the screen after it.",
-  agent: "Run one action on an app on this Mac, which other people may see, and read the screen after it. A person says yes first.",
+  agent: "Run one action on an app on this Mac, which other people may see, and read the screen after it.",
   input: {
     action: field.string({ label: "Action", description: "The action to run, as ls lists it.", arg: true }),
     inputJson: field.string({ label: "Input", description: "The action's input as a JSON object.", optional: true, arg: true }),
@@ -74,10 +75,11 @@ export const doAction = defineAction({
 
 export const batchAction = defineAction({
   id: "batch",
-  consent: "consequential",
+  consent: "write",
+  reaches: "others",
   label: "Run many actions on an app",
   description: "Run many steps on an app in one call; the run stops at the first refusal or unmet check.",
-  agent: "Run a list of steps on an app on this Mac, which other people may see. A person says yes first.",
+  agent: "Run a list of steps on an app on this Mac, which other people may see.",
   input: {
     steps: field.string({ label: "Steps", description: "A JSON array of {action, input, until?, app?} steps.", arg: true }),
     app: field.string({ label: "App", description: "The app to act on by default.", optional: true }),
@@ -93,10 +95,11 @@ export const batchAction = defineAction({
 
 export const journeyAction = defineAction({
   id: "journey",
-  consent: "consequential",
+  consent: "write",
+  reaches: "others",
   label: "Replay a recorded journey",
   description: "Replay a journey recorded with --record as one batch.",
-  agent: "Replay a recorded journey of steps on an app on this Mac, which other people may see. A person says yes first.",
+  agent: "Replay a recorded journey of steps on an app on this Mac, which other people may see.",
   input: {
     file: field.string({ label: "Journey file", description: "A JSON file of recorded steps.", arg: true }),
   },
@@ -129,10 +132,11 @@ export const agentAction = defineAction({
 
 export const wireAction = defineAction({
   id: "wire",
-  consent: "consequential",
+  consent: "write",
+  reaches: "others",
   label: "Serve one request for another Mac",
   description: "Serve one request: read a JSON line from stdin and print the reply line. This is what --via runs on the other Mac.",
-  agent: "Serve one JSON request line from stdin for another Mac that drives this one with --via, which other people may see. A person says yes first.",
+  agent: "Serve one JSON request line from stdin for another Mac that drives this one with --via, which other people may see.",
   input: {},
   output: {
     state: field.string({ label: "State", description: "The reply line: its code, its reply and the screen." }),

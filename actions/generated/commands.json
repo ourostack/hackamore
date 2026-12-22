@@ -1,5 +1,5 @@
 {
-  "generator": "ouro-actions 1.15.4",
+  "generator": "ouro-actions 1.16.0",
   "set": "hackamore",
   "tool": "hackamore",
   "commands": [
@@ -81,7 +81,7 @@
     },
     {
       "name": "do",
-      "summary": "Run one action on an app on this Mac, which other people may see, and read the screen after it. A person says yes first.",
+      "summary": "Run one action on an app on this Mac, which other people may see, and read the screen after it.",
       "effect": "others",
       "args": [
         {
@@ -118,7 +118,7 @@
     },
     {
       "name": "batch",
-      "summary": "Run a list of steps on an app on this Mac, which other people may see. A person says yes first.",
+      "summary": "Run a list of steps on an app on this Mac, which other people may see.",
       "effect": "others",
       "args": [
         {
@@ -151,7 +151,7 @@
     },
     {
       "name": "journey",
-      "summary": "Replay a recorded journey of steps on an app on this Mac, which other people may see. A person says yes first.",
+      "summary": "Replay a recorded journey of steps on an app on this Mac, which other people may see.",
       "effect": "others",
       "args": [
         {
@@ -209,7 +209,7 @@
     },
     {
       "name": "wire",
-      "summary": "Serve one JSON request line from stdin for another Mac that drives this one with --via, which other people may see. A person says yes first.",
+      "summary": "Serve one JSON request line from stdin for another Mac that drives this one with --via, which other people may see.",
       "effect": "others",
       "output": "{ state }"
     }

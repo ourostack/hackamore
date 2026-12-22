@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `do`, `batch`, `journey` and `wire` run when the agent calls them: they are writes that reach other people, logged with `--why`, and no longer wait for a person to say yes, which nobody asked for. The vendored Ouro Actions kit is core v1.16.0, whose `check` fails a stop that links no source for who asked for it.
 - Apple's daily notarization limit is named as such and not retried, instead of being reported as a dropped network. A push that only moves the Ouro UI pin (`upstream-sources.lock.json`) no longer cuts a release, so it doesn't spend a notarization.
 - Optional words are declared in `actions/hackamore.actions.mts` and generated (ouro-actions v0.17.7): `ls [<app>]`, `gate [<action>]` (check, wait, init, pre, post, show) and `agent [<action>]` (status, install, build, grant). The kit no longer patches words in.
 - Breaking for library users: `do`'s JSON input is the word `inputJson` (it was the word `input`, shown as `[<input>]`), so `cmdUiReins('do', …)` reads `inputJson`. The generator reserves `input` as an App Intent member name, so the field can't keep that name. An unknown flag spelt as a word (`agent --install`) names the word as its fix.
