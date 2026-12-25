@@ -1210,7 +1210,7 @@ export function lastJsonLine(text) {
 // `ssh mini hackamore wire`; the request is one JSON line on its stdin.
 export const localTransport = async (args) => ({ ok: true, ...(await busHandler(args)), via: 'local' });
 export function commandTransport(command, { spawnFn = spawn, why = null } = {}) {
-  // The other Mac's wire asks for --why too, so the person's reason travels with the request.
+  // The other Mac's wire takes --why too, so the person's reason travels with the request.
   const remote = why ? `${command} --why '${String(why).replace(/'/g, `'\\''`)}'` : command;
   return (args, { timeoutMs = 15000 } = {}) => new Promise((resolve) => {
     const p = spawnFn('/bin/sh', ['-c', remote], { stdio: ['pipe', 'pipe', 'pipe'] });

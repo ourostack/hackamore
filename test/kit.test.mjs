@@ -1,4 +1,4 @@
-// The kit answers in front of the CLI: an unknown flag and a missing --why are refused before anything runs, a
+// The kit answers in front of the CLI: an unknown flag is refused before anything runs, a
 // dry run plans without sending, and a --via Mac gets the person's --why with its request.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -9,11 +9,11 @@ import { commandTransport } from '../src/ax.mjs';
 
 const noStdin = async () => { throw new Error('stdin must not be read'); };
 
-test('wire without --why refuses with the fix, and never reads its request', async () => {
-  const lines = [];
-  const exit = await main(['wire'], { print: (o) => lines.push(o), stdin: noStdin });
-  assert.equal(exit, 2);
-  assert.deepEqual(lines, []);
+test('wire without --why reads its request', async () => {
+  let reads = 0;
+  // The request is not JSON, so wire refuses it before it reaches an app.
+  assert.equal(await main(['wire'], { stdin: async () => { reads += 1; return 'not json\n'; } }), 2);
+  assert.equal(reads, 1);
 });
 
 test('wire --dry-run plans without reading its request or acting', async () => {
@@ -61,9 +61,11 @@ test('every command parses its words and flags into the input the dispatcher rea
   assert.deepEqual(input('doctor'), {});
 });
 
-test('a command other people see needs --why, and a read does not', async () => {
-  assert.equal(await main(['do', 'click']), 2);
-  assert.equal(await main(['wire']), 2);
+test('a command other people see takes --why and runs without it', () => {
+  assert.deepEqual(input('do', 'click'), { action: 'click', idle: 90 });
+  assert.deepEqual(input('batch', '[]'), { steps: '[]', idle: 90 });
+  assert.deepEqual(input('journey', 'j.json'), { file: 'j.json' });
+  assert.deepEqual(input('wire'), {});
   assert.equal(parse(cli, ['do', 'click', '--why', 'Jo asked']).input.why, 'Jo asked');
 });
 
