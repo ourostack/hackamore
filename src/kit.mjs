@@ -1,6 +1,6 @@
 // hackamore's command table, declared once in actions/hackamore.actions.mts and generated into
 // actions/generated/commands.json, which carries the words a command takes (optional ones too). The kit's parse does the
-// rest: the words and flags a command takes, the --why an action other people see needs, and the one-line refusals.
+// rest: the words and flags a command takes, the --why an action other people see takes, and the one-line refusals.
 import { readFileSync } from 'node:fs';
 import { defineCli, defineCommand } from '../lib/ouro-ui/registry/ouro/ax/ax-command.ts';
 import { outcome } from '../lib/ouro-ui/registry/ouro/ax/outcome.ts';
