@@ -314,6 +314,7 @@ export async function install(o = {}) {
 }
 
 const readJson = (file) => { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; } };
+const writeJson = (file, o) => { fs.writeFileSync(`${file}.new`, JSON.stringify(o)); fs.renameSync(`${file}.new`, file); };
 // The release this Mac tried and put back. A schedule leaves it a day, so it neither restarts the agent for it every hour nor
 // gives up on it because the Mac was slow once.
 const FAILED = path.join(CACHE, 'agent-failed-update.json');
@@ -325,8 +326,10 @@ const SWAP = path.join(CACHE, 'agent-swap.json');
 
 // Put the old app back and start it. It says so first, so that a pass after a cut-short one carries on from any step.
 async function undo(swap, sock, why) {
-  fs.writeFileSync(FAILED, JSON.stringify({ version: swap.version, at: new Date().toISOString(), why }));
-  fs.writeFileSync(SWAP, JSON.stringify({ ...swap, undo: why }));
+  try {
+    writeJson(FAILED, { version: swap.version, at: new Date().toISOString(), why });
+    writeJson(SWAP, { ...swap, undo: why });
+  } catch { /* a full disk may not keep the old app from going back */ }
   if (fs.existsSync(swap.previous)) {
     if (fs.existsSync(APP)) fs.renameSync(APP, path.join(path.dirname(swap.previous), `failed-${Date.now()}.app`));
     fs.renameSync(swap.previous, APP);
@@ -413,7 +416,7 @@ async function installLocked({ force = false, from = null, whenIdle = false, fet
   fs.mkdirSync(APPS, { recursive: true });
   fs.mkdirSync(path.dirname(sock), { recursive: true, mode: 0o700 });
   const swap = { version: m.version, from: have, signed: m.signed, previous: fs.existsSync(APP) ? path.join(work, 'previous.app') : null, granted: whenIdle && Boolean(before.ax) };
-  fs.writeFileSync(SWAP, JSON.stringify(swap));
+  writeJson(SWAP, swap);
   try {
     if (swap.previous) fs.renameSync(APP, swap.previous);
     fs.renameSync(fresh, APP);
