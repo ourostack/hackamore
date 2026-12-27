@@ -412,7 +412,7 @@ func handle(_ r: [String: Any]) -> [String: Any] {
     if r["screen"] as? Bool == true && !sc { sc = CGRequestScreenCaptureAccess() }
     return ["ok": true, "ax": ax, "screen_capture": sc]
   case "trust":
-    return ["ok": true, "ax": trusted, "screen_capture": CGPreflightScreenCaptureAccess(), "screens": screens(), "pid": Int(getpid())]
+    return ["ok": true, "ax": trusted, "screen_capture": CGPreflightScreenCaptureAccess(), "screens": screens(), "pid": Int(getpid()), "used_ms_ago": lastUse.msAgo ?? NSNull()]
   case "idle":
     // The gate's two facts, in-process (gate.mjs reads the same from ioreg in two spawns): seconds since the last
     // input event of any kind, and whether the console session is unlocked and logged in.
@@ -572,6 +572,15 @@ func handle(_ r: [String: Any]) -> [String: Any] {
 let pendingOCR = DispatchGroup()
 func offMain(_ line: String) -> Bool { line.contains("\"op\":\"ocr\"") }
 
+// When a session last had the engine read or drive an app, so an update can wait until nobody is using it (src/agent.mjs).
+final class LastUse: @unchecked Sendable {
+  private let lock = NSLock()
+  private var at: DispatchTime?
+  func mark() { lock.lock(); at = .now(); lock.unlock() }
+  var msAgo: Int? { lock.lock(); defer { lock.unlock() }; return at.map { Int((DispatchTime.now().uptimeNanoseconds - $0.uptimeNanoseconds) / 1_000_000) } }
+}
+let lastUse = LastUse()
+
 func respond(_ line: String) -> String {
   let isOCR = offMain(line)
   if isOCR { pendingOCR.enter() }
@@ -579,7 +588,11 @@ func respond(_ line: String) -> String {
   guard let d = line.data(using: .utf8), let r = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any] else {
     return "{\"ok\":false,\"error\":\"bad-request\"}"
   }
+  // Reading or driving an app is use. These only look around, and a watcher for prompts may ask them every second.
+  let use = !["trust", "idle", "front", "apps", "windows"].contains(r["op"] as? String ?? "")
+  if use { lastUse.mark() }
   var o = handle(r)
+  if use { lastUse.mark() }
   if let id = r["id"] { o["id"] = id }
   guard let out = try? JSONSerialization.data(withJSONObject: o, options: []), let s = String(data: out, encoding: .utf8) else {
     return "{\"ok\":false,\"error\":\"unencodable reply\"}"

@@ -51,14 +51,14 @@ function connect(sock) {
   });
 }
 
-function ask(c) {
+function ask(c, request = REQUEST) {
   return new Promise((resolve, reject) => {
     let text = '';
     const read = (d) => { text += d; if (text.endsWith('\n')) { c.off('data', read); c.off('close', gone); resolve(JSON.parse(text)); } };
     const gone = () => reject(new Error('the agent closed the connection'));
     c.on('data', read);
     c.once('close', gone);
-    c.write(REQUEST);
+    c.write(request);
   });
 }
 
@@ -111,5 +111,19 @@ test('a client that leaves before its reply does not end the agent', { skip, tim
     assert.equal((await ask(c)).ok, true);
     c.destroy();
     await until('every socket released', () => sockets(a) === 1);
+  } finally { a.stop(); }
+});
+
+test('it says when a session last used it, and looking around is not use', { skip, timeout: 60000 }, async () => {
+  const a = await agent();
+  try {
+    const c = await connect(a.sock);
+    const send = (o) => ask(c, `${JSON.stringify({ id: 1, ...o })}\n`);
+    for (const op of ['idle', 'front', 'apps', 'windows']) await send({ op });
+    assert.equal((await send({ op: 'trust' })).used_ms_ago, null, 'a watcher that polls does not keep it busy');
+    await send({ op: 'tree', pid: process.pid });
+    const used = (await send({ op: 'trust' })).used_ms_ago;
+    assert.ok(used >= 0 && used < 10000, `just used: ${used}`);
+    c.destroy();
   } finally { a.stop(); }
 });

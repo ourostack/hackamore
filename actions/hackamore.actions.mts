@@ -119,6 +119,7 @@ export const agentAction = defineAction({
     action: field.enum({ label: "Action", description: "status, install, build or grant.", optional: true, arg: true, values: ["status", "install", "build", "grant"], default: "status" }),
     from: field.string({ label: "From", description: "With install: the folder to install from.", optional: true }),
     force: field.boolean({ label: "Force", description: "With install: replace what is installed.", optional: true }),
+    whenIdle: field.boolean({ label: "When idle", description: "With install: only update an agent that is already here, and only while no session is using it. For a schedule.", optional: true }),
     developerId: field.boolean({ label: "Developer ID", description: "With build: sign with a Developer ID certificate.", optional: true }),
     adHoc: field.boolean({ label: "Ad hoc", description: "With build: sign ad hoc.", optional: true }),
     notarize: field.boolean({ label: "Notarize", description: "With build: notarize the app.", optional: true }),
