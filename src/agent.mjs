@@ -210,20 +210,35 @@ async function ping(timeoutMs = 3000, sock = agentSocket()) {
 
 // The build to install: a directory (--from, or this checkout's dist/ unless `released`), else the latest GitHub release.
 // Its manifest comes first and alone, so a check that finds nothing new downloads nothing else.
-const getRelease = async (name, fetchFn, ms) => {
-  const r = await fetchFn(`${RELEASE_URL}/${name}`, { redirect: 'follow', signal: AbortSignal.timeout(ms) });
-  if (!r.ok) throw new Error(`${RELEASE_URL}/${name}: HTTP ${r.status}`);
+const getRelease = async (name, fetchFn, ms, base) => {
+  const r = await fetchFn(`${base}/${name}`, { redirect: 'follow', signal: AbortSignal.timeout(ms) });
+  if (!r.ok) throw new Error(`${base}/${name}: HTTP ${r.status}`);
   return Buffer.from(await r.arrayBuffer());
 };
+// The latest release's own address. A release can be published between the two downloads, and for a minute after that
+// GitHub may still answer `latest` with the one before, so both files are asked for by the release `latest` named once.
+async function latestRelease(fetchFn, ms) {
+  let url = `${RELEASE_URL}/${MANIFEST_NAME}`;
+  for (let i = 0; i < 5; i++) { // a repository that was renamed answers with its new address first
+    const r = await fetchFn(url, { method: 'HEAD', redirect: 'manual', signal: AbortSignal.timeout(ms) });
+    const to = r.headers.get('location');
+    if (!to) throw new Error(`${url}: HTTP ${r.status}, and it names no release`);
+    url = new URL(to, url).href;
+    if (url.includes('/releases/download/')) return url.slice(0, url.lastIndexOf('/'));
+  }
+  throw new Error(`${RELEASE_URL}/${MANIFEST_NAME}: too many redirects`);
+}
 export async function fetchManifest({ from = null, released = false, fetchFn = fetch, timeoutMs = 30000 } = {}) {
   const dir = from || (!released && fs.existsSync(path.join(DIST, MANIFEST_NAME)) ? DIST : null);
-  const text = dir ? fs.readFileSync(path.join(dir, MANIFEST_NAME), 'utf8') : String(await getRelease(MANIFEST_NAME, fetchFn, timeoutMs));
-  return { dir, m: JSON.parse(text) };
+  const base = dir ? null : await latestRelease(fetchFn, timeoutMs);
+  const text = dir ? fs.readFileSync(path.join(dir, MANIFEST_NAME), 'utf8') : String(await getRelease(MANIFEST_NAME, fetchFn, timeoutMs, base));
+  return { dir, base, m: JSON.parse(text) };
 }
-async function fetchArchive({ dir, dest, fetchFn }) {
+export async function fetchArchive({ dir, base, dest, fetchFn = fetch }) {
   if (dir) return path.join(dir, TGZ_NAME);
+  if (!base) throw new Error('the archive needs the release its manifest came from');
   const file = path.join(dest, TGZ_NAME);
-  fs.writeFileSync(file, await getRelease(TGZ_NAME, fetchFn, 300000));
+  fs.writeFileSync(file, await getRelease(TGZ_NAME, fetchFn, 300000, base));
   return file;
 }
 
@@ -395,7 +410,7 @@ async function installLocked({ force = false, from = null, whenIdle = false, fet
   const work = path.join(CACHE, `agent-install-${m.version}-${process.pid}-${Date.now()}`);
   fs.mkdirSync(work, { recursive: true, mode: 0o700 });
   let tgz;
-  try { tgz = await fetchArchive({ dir: b.dir, dest: work, fetchFn }); } catch (e) { return noBuild(e); }
+  try { tgz = await fetchArchive({ dir: b.dir, base: b.base, dest: work, fetchFn }); } catch (e) { return noBuild(e); }
   const sum = createHash('sha256').update(fs.readFileSync(tgz)).digest('hex');
   if (sum !== m.sha256) return { ok: false, state: 'bad-download', why: `the archive's sha256 ${sum.slice(0, 12)} isn't the manifest's ${String(m.sha256).slice(0, 12)}` };
   const x = sh('/usr/bin/tar', ['-xzf', tgz, '-C', work]);
@@ -429,7 +444,7 @@ async function installLocked({ force = false, from = null, whenIdle = false, fet
 
 export async function status({ fetchFn = fetch } = {}) {
   const installed = installedVersion();
-  const [t, published] = await Promise.all([ping(), installed ? getRelease(MANIFEST_NAME, fetchFn, 3000).then((x) => JSON.parse(String(x)).version, () => null) : null]);
+  const [t, published] = await Promise.all([ping(), installed ? getRelease(MANIFEST_NAME, fetchFn, 3000, RELEASE_URL).then((x) => JSON.parse(String(x)).version, () => null) : null]);
   let m = null; try { m = JSON.parse(fs.readFileSync(path.join(DIST, MANIFEST_NAME), 'utf8')); } catch { /* none */ }
   const update = published && installed ? published !== installed : null; // null: GitHub didn't say
   const failed = failedUpdate();

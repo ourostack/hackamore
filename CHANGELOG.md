@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `agent install` takes the manifest and the archive from one release. Just after a release it could mix two and refuse the update as `bad-download`.
 - `agent install --when-idle` updates an installed agent while no session is using it, for a schedule. Every install now keeps the socket the agent already uses, and puts the old build back if the new one doesn't answer. `agent status` says when a newer release is published (`published`, `update`).
 - The agent no longer grows with every request on an open connection, or ends when a client leaves before its reply.
 - `do`, `batch`, `journey` and `wire` run when the agent calls them: they are writes that reach other people, logged with `--why`, and no longer wait for a person to say yes, which nobody asked for. The vendored Ouro Actions kit is core v1.16.0, whose `check` fails a stop that links no source for who asked for it.
