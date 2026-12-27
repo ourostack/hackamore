@@ -1,11 +1,12 @@
-// Notarization: which credentials it uses, that it only accepts an "Accepted" verdict, and that secrets stay out of errors.
+// Notarization (which credentials it uses, that it only accepts an "Accepted" verdict, that secrets stay out of errors), and
+// what an update must know first: the socket in use, and whether anyone is using it.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
-const { notaryAuth, notarize } = await import(path.join(ROOT, 'src/agent.mjs'));
+const { notaryAuth, notarize, plistSocket, launchPlist, isIdle, cpuTime, IDLE } = await import(path.join(ROOT, 'src/agent.mjs'));
 
 test('notaryAuth: an API key wins over an Apple ID, and nothing is a null', () => {
   const key = { APPLE_API_KEY_PATH: '/k.p8', APPLE_API_KEY_ID: 'KID', APPLE_API_ISSUER: 'ISS' };
@@ -88,4 +89,26 @@ test('notarize: polls info until Accepted without --wait, and a poll that times 
   assert.throws(() => notarize('/x/App.app', { run: slow.run, env: { ...env, HACKAMORE_NOTARIZE_MAX_MS: '100000' }, sleep: () => {}, now: () => (t += 60000) }), (e) => /still pending/.test(e.message) && /p2/.test(e.message) && /HACKAMORE_NOTARIZE_ID=p2/.test(e.message));
   const resumed = fake(() => assert.fail('resubmitted'));
   assert.deepEqual(notarize('/x/App.app', { run: resumed.run, env: { ...env, HACKAMORE_NOTARIZE_ID: 'p2' }, sleep: () => {} }), { ok: true, id: 'p2' });
+});
+
+test('an update keeps the socket sessions already use', () => {
+  const at = '/Users/a/Library/Caches/mac-ui/reins-agent.sock';
+  assert.equal(plistSocket(launchPlist('/a/b', at)), at);
+  assert.equal(plistSocket('nothing here'), null);
+});
+
+test('idle: the agent says when it was last used; an older one is judged by its processor time', async () => {
+  const sleep = async () => {};
+  const never = () => assert.fail('an agent that says is not measured');
+  assert.equal(await isIdle(async () => ({ ok: true, used_ms_ago: null }), { cpu: never, sleep }), true);
+  assert.equal(await isIdle(async () => ({ ok: true, used_ms_ago: IDLE.seconds * 1000 }), { cpu: never, sleep }), true);
+  assert.equal(await isIdle(async () => ({ ok: true, used_ms_ago: 2000 }), { cpu: never, sleep }), false);
+  assert.equal(await isIdle(async () => ({ ok: false, error: 'engine-timeout' }), { cpu: never, sleep }), false, 'no answer may mean mid-action');
+  const old = async () => ({ ok: true, pid: 7 });
+  const cpu = (perSecond) => { let t = 90; return () => (t += perSecond); };
+  assert.equal(await isIdle(old, { cpu: cpu(0.0003), sleep }), true, 'only a watcher asking every second');
+  assert.equal(await isIdle(old, { cpu: cpu(0.02), sleep }), false, 'a session reading windows');
+  assert.equal(await isIdle(old, { cpu: () => null, sleep }), false);
+  assert.equal(cpuTime('  1:33.50\n'), 93.5);
+  assert.equal(cpuTime('2-01:00:01.50'), 176401.5);
 });

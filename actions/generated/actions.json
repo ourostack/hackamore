@@ -285,6 +285,12 @@
           "optional": true,
           "kind": "boolean"
         },
+        "whenIdle": {
+          "label": "When idle",
+          "description": "With install: only update an agent that is already here, and only while no session is using it. For a schedule.",
+          "optional": true,
+          "kind": "boolean"
+        },
         "developerId": {
           "label": "Developer ID",
           "description": "With build: sign with a Developer ID certificate.",

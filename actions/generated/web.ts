@@ -49,7 +49,7 @@ export const cliInput: Readonly<Record<string, Readonly<Record<string, string>>>
   "ls": { "no-menus": "noMenus" },
   "gate-check": { "max-min": "maxMin" },
   "do": { "input-json": "inputJson" },
-  "agent": { "developer-id": "developerId", "ad-hoc": "adHoc", "person-here": "personHere" },
+  "agent": { "when-idle": "whenIdle", "developer-id": "developerId", "ad-hoc": "adHoc", "person-here": "personHere" },
 };
 
 // A list, group or one-of field comes in on the CLI as one JSON string; fromCli parses it.

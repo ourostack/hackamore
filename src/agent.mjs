@@ -6,10 +6,15 @@
 // designated requirement, not to one binary) and shows up in System Settings as "Ouro Reins Agent", so a person can see
 // what they are allowing. An ad-hoc (unsigned) build keeps a grant only until the engine changes.
 //   hackamore agent build [--developer-id|--ad-hoc] [--notarize]   compile, bundle, sign → dist/ouro-reins-agent.tgz
-//   hackamore agent install [--from <dir>] [--force]   verify the signature, install ~/Applications/Ouro Reins Agent.app,
-//                                        (re)load the LaunchAgent bot.ouro.reins.agent; no-op when already current.
+//   hackamore agent install [--from <dir>] [--force] [--when-idle]   verify the signature, install
+//                                        ~/Applications/Ouro Reins Agent.app, (re)start the LaunchAgent
+//                                        bot.ouro.reins.agent; no-op when already current. An agent already here keeps its
+//                                        socket and its grant, and comes back if the new one doesn't answer as it did.
 //                                        Without --from: this checkout's dist/, else the latest GitHub release.
-//   hackamore agent status               is it running, which version, does it hold Accessibility / Screen Recording
+//                                        --when-idle is for a schedule: it only updates an agent that is here, and only
+//                                        after IDLE.seconds with no session using it.
+//   hackamore agent status               is it running, which version, is a newer one published, does it hold
+//                                        Accessibility / Screen Recording
 //   hackamore agent grant --person-here  raise macOS's own Accessibility dialog for it; only with a person at the Mac
 //                                        (never a prompt on an empty screen). They flip the switch; agents never do.
 
@@ -187,46 +192,116 @@ export function build({ out = DIST, developerId = 'auto', notarizeIt = false } =
   return { ok: true, ...m };
 }
 
-function installedVersion() {
-  const r = sh('/usr/bin/defaults', ['read', path.join(APP, 'Contents/Info'), 'CFBundleVersion']);
-  return r.status === 0 ? r.stdout.trim() : null;
-}
+const plistValue = (file, key) => { const r = sh('/usr/bin/defaults', ['read', file, key]); return r.status === 0 ? r.stdout.trim() : null; };
+const installedVersion = () => plistValue(path.join(APP, 'Contents/Info'), 'CFBundleVersion');
 
-async function ping(timeoutMs = 3000, sock = SOCK) {
+// The socket this Mac's LaunchAgent serves. Sessions hold it open for days, and older clients know only the older path,
+// so an update never moves it.
+export const plistSocket = (text) => (String(text).match(/<string>--socket<\/string>\s*<string>([^<]+)<\/string>/) || [])[1] || null;
+const readPlist = () => { try { return fs.readFileSync(PLIST, 'utf8'); } catch { return null; } };
+const agentSocket = () => plistSocket(readPlist()) || (!fs.existsSync(SOCK) && fs.existsSync(LEGACY_SOCK) ? LEGACY_SOCK : SOCK);
+
+async function ping(timeoutMs = 3000, sock = agentSocket()) {
   const e = new SocketEngine(sock);
   const t = await e.req('trust', {}, timeoutMs);
   e.stop();
   return t;
 }
 
-// The build to install: a directory (--from, or this checkout's dist/), else the latest GitHub release.
-export async function fetchBuild({ from = null, fetchFn = fetch } = {}) {
+// The build to install: a directory (--from, or this checkout's dist/), else the latest GitHub release. Its manifest
+// comes first and alone, so a check that finds nothing new downloads nothing else.
+const getRelease = async (name, fetchFn, ms) => {
+  const r = await fetchFn(`${RELEASE_URL}/${name}`, { redirect: 'follow', signal: AbortSignal.timeout(ms) });
+  if (!r.ok) throw new Error(`${RELEASE_URL}/${name}: HTTP ${r.status}`);
+  return Buffer.from(await r.arrayBuffer());
+};
+export async function fetchManifest({ from = null, fetchFn = fetch, timeoutMs = 30000 } = {}) {
   const dir = from || (fs.existsSync(path.join(DIST, MANIFEST_NAME)) ? DIST : null);
-  if (dir) return { dir, source: dir };
+  const text = dir ? fs.readFileSync(path.join(dir, MANIFEST_NAME), 'utf8') : String(await getRelease(MANIFEST_NAME, fetchFn, timeoutMs));
+  return { dir, m: JSON.parse(text) };
+}
+async function fetchArchive({ dir, fetchFn }) {
+  if (dir) return path.join(dir, TGZ_NAME);
   const dest = path.join(CACHE, 'download');
   fs.mkdirSync(dest, { recursive: true, mode: 0o700 });
-  for (const name of [MANIFEST_NAME, TGZ_NAME]) {
-    const r = await fetchFn(`${RELEASE_URL}/${name}`, { redirect: 'follow' });
-    if (!r.ok) throw new Error(`${RELEASE_URL}/${name}: HTTP ${r.status}`);
-    fs.writeFileSync(path.join(dest, name), Buffer.from(await r.arrayBuffer()));
-  }
-  return { dir: dest, source: `${RELEASE_URL}` };
+  const file = path.join(dest, TGZ_NAME);
+  fs.writeFileSync(file, await getRelease(TGZ_NAME, fetchFn, 300000));
+  return file;
 }
 
-export async function install({ force = false, from = null, fetchFn = fetch } = {}) {
-  let b;
-  try { b = await fetchBuild({ from, fetchFn }); } catch (e) { return { ok: false, state: 'no-build', why: `${e.message}. Fix: hackamore agent build, or install from a release: https://github.com/ourostack/hackamore/releases` }; }
-  const tgz = path.join(b.dir, TGZ_NAME);
-  const m = JSON.parse(fs.readFileSync(path.join(b.dir, MANIFEST_NAME), 'utf8'));
-  const have = installedVersion();
-  if (!force && have === m.version) {
-    const t = await ping();
-    if (t.ok) return { ok: true, state: 'current', version: have, ax: t.ax, screen_capture: t.screen_capture };
+// Idle: no session has read or driven an app through the agent for this long. It says so itself (used_ms_ago). One from
+// before it could is judged by its processor time: a watcher that lists the windows every second costs it 0.01 s a minute.
+export const IDLE = { seconds: 30, cpuSeconds: 0.05 };
+// `ps -o time=`: "[dd-][hh:]mm:ss.ss", in seconds.
+export function cpuTime(text) {
+  const m = /^(?:(\d+)-)?([\d:.]+)$/.exec(String(text || '').trim());
+  if (!m) return null;
+  const secs = m[2].split(':').reduce((a, x) => a * 60 + Number(x), 0);
+  return Number.isFinite(secs) ? secs + Number(m[1] || 0) * 86400 : null;
+}
+const cpuOf = (pid) => cpuTime(sh('/bin/ps', ['-o', 'time=', '-p', String(pid)]).stdout);
+export async function isIdle(ask, { cpu = cpuOf, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), idle = IDLE } = {}) {
+  const t = await ask();
+  if (!t.ok) return false; // it can't answer now, so it may be in the middle of something
+  if ('used_ms_ago' in t) return t.used_ms_ago == null || t.used_ms_ago >= idle.seconds * 1000;
+  const start = cpu(t.pid);
+  if (start == null) return false;
+  for (let s = 0; s < idle.seconds; s++) {
+    await sleep(1000);
+    const now = cpu(t.pid);
+    if (now == null || now - start >= idle.cpuSeconds) return false;
   }
+  return true;
+}
+
+// macOS gives the grant to whatever meets the installed app's designated requirement. A build that doesn't would lose it.
+function keepsGrant(fresh) {
+  const r = sh('/usr/bin/codesign', ['-d', '-r-', APP]);
+  const req = (`${r.stdout}\n${r.stderr}`.match(/designated => (.+)/) || [])[1];
+  return Boolean(req) && sh('/usr/bin/codesign', ['--verify', `-R=${req}`, fresh]).status === 0;
+}
+
+// Start what is at APP now. A LaunchAgent that already says the right thing is only restarted, which takes a moment.
+async function start(plist) {
+  const gui = `gui/${process.getuid()}`;
+  if (readPlist() === plist && sh('/bin/launchctl', ['kickstart', '-k', `${gui}/${LABEL}`]).status === 0) return null;
+  sh('/bin/launchctl', ['bootout', `${gui}/${LABEL}`]);
+  fs.mkdirSync(path.dirname(PLIST), { recursive: true });
+  fs.writeFileSync(PLIST, plist);
+  // launchd may still be tearing the old one down ("Bootstrap failed: 5: Input/output error"): retry briefly.
+  let bs;
+  for (let i = 0; i < 6; i++) {
+    bs = sh('/bin/launchctl', ['bootstrap', gui, PLIST]);
+    if (bs.status === 0) return null;
+    await new Promise((r) => setTimeout(r, 500 * (i + 1)));
+  }
+  return bs.stderr.trim() || 'launchctl bootstrap failed';
+}
+async function answers(sock, oldPid) {
+  let t = { ok: false };
+  for (let i = 0; i < 100; i++) {
+    t = await ping(1000, sock);
+    if (t.ok && t.pid !== oldPid) return t;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  return { ok: false };
+}
+
+export async function install({ force = false, from = null, whenIdle = false, fetchFn = fetch } = {}) {
+  const have = installedVersion();
+  if (whenIdle && !have) return { ok: true, state: 'not-installed' };
+  const noBuild = (e) => ({ ok: false, state: 'no-build', why: `${e.message}. Fix: hackamore agent build, or install from a release: https://github.com/ourostack/hackamore/releases` });
+  let b;
+  try { b = await fetchManifest({ from, fetchFn }); } catch (e) { return noBuild(e); }
+  const m = b.m;
+  const before = have ? await ping() : { ok: false };
+  if (!force && have === m.version && before.ok) return { ok: true, state: 'current', version: have, ax: before.ax, screen_capture: before.screen_capture };
+  let tgz;
+  try { tgz = await fetchArchive({ dir: b.dir, fetchFn }); } catch (e) { return noBuild(e); }
   const sum = createHash('sha256').update(fs.readFileSync(tgz)).digest('hex');
-  if (sum !== m.sha256) return { ok: false, state: 'bad-download', why: `the archive's sha256 ${sum.slice(0, 12)} isn't the manifest's ${m.sha256.slice(0, 12)}` };
+  if (sum !== m.sha256) return { ok: false, state: 'bad-download', why: `the archive's sha256 ${sum.slice(0, 12)} isn't the manifest's ${String(m.sha256).slice(0, 12)}` };
   const work = path.join(CACHE, `agent-install-${m.version}-${process.pid}`);
-  fs.mkdirSync(work, { recursive: true });
+  fs.mkdirSync(work, { recursive: true, mode: 0o700 });
   const x = sh('/usr/bin/tar', ['-xzf', tgz, '-C', work]);
   if (x.status !== 0) return { ok: false, state: 'unpack', why: x.stderr };
   const fresh = path.join(work, `${APP_NAME}.app`);
@@ -237,49 +312,54 @@ export async function install({ force = false, from = null, fetchFn = fetch } = 
   const cd = (String(sh('/usr/bin/codesign', ['-dvvv', fresh]).stderr).match(/CDHash=(\w+)/) || [])[1];
   const trusted = m.signed === 'developer-id' ? team === TEAM : cd && cd === m.cdhash;
   if (v.status !== 0 || !trusted) return { ok: false, state: 'bad-signature', why: `codesign: ${(v.stderr || '').trim().slice(0, 200)} team=${team} cdhash=${cd}` };
-  const uid = process.getuid();
-  sh('/bin/launchctl', ['bootout', `gui/${uid}/${LABEL}`]);
+  if (whenIdle && before.ax && !keepsGrant(fresh)) return { ok: false, state: 'would-lose-grant', version: have, why: 'the new build is signed differently, so macOS would take its Accessibility grant away. Fix: with a person at the Mac, hackamore agent install, then hackamore agent grant --person-here' };
+  if (whenIdle && before.ok && !(await isIdle(ping))) return { ok: true, state: 'busy', version: have, published: m.version };
+  const sock = agentSocket();
   fs.mkdirSync(APPS, { recursive: true });
-  if (fs.existsSync(APP)) fs.renameSync(APP, path.join(os.homedir(), '.Trash', `${APP_NAME}-${have || 'old'}-${Date.now()}.app`));
+  fs.mkdirSync(path.dirname(sock), { recursive: true, mode: 0o700 });
+  const old = fs.existsSync(APP) ? path.join(os.homedir(), '.Trash', `${APP_NAME}-${have || 'old'}-${Date.now()}.app`) : null;
+  if (old) fs.renameSync(APP, old);
   fs.renameSync(fresh, APP);
-  fs.mkdirSync(path.dirname(PLIST), { recursive: true });
-  fs.mkdirSync(CACHE, { recursive: true, mode: 0o700 });
-  fs.writeFileSync(PLIST, launchPlist(path.join(APP, 'Contents/MacOS', EXE)));
-  // launchd may still be tearing the old one down ("Bootstrap failed: 5: Input/output error"): retry briefly.
-  let bs;
-  for (let i = 0; i < 6; i++) {
-    bs = sh('/bin/launchctl', ['bootstrap', `gui/${uid}`, PLIST]);
-    if (bs.status === 0) break;
-    await new Promise((r) => setTimeout(r, 500 * (i + 1)));
+  try { fs.rmdirSync(work); } catch { /* something else is in it */ }
+  const plist = launchPlist(path.join(APP, 'Contents/MacOS', EXE), sock);
+  const failed = await start(plist);
+  const t = failed ? { ok: false } : await answers(sock, before.pid);
+  // Worse than what was here: put that back. An update may not cost the Mac its agent or its grant.
+  if (old && before.ok && (!t.ok || (whenIdle && before.ax && !t.ax))) {
+    const why = failed || (t.ok ? 'the new build has no Accessibility grant' : 'the new build did not answer');
+    fs.renameSync(APP, path.join(os.homedir(), '.Trash', `${APP_NAME}-${m.version}-failed-${Date.now()}.app`));
+    fs.renameSync(old, APP);
+    await start(plist);
+    const back = await answers(sock, t.pid);
+    return { ok: false, state: 'rolled-back', version: have, failed: m.version, running: Boolean(back.ok), ax: back.ax ?? null, why };
   }
-  if (bs.status !== 0) return { ok: false, state: 'launchd', why: bs.stderr.trim() };
-  let t = { ok: false };
-  for (let i = 0; i < 20 && !t.ok; i++) { await new Promise((r) => setTimeout(r, 250)); t = await ping(1000); }
-  return { ok: t.ok, state: t.ok ? 'installed' : 'not-answering', version: m.version, signed: m.signed, ax: t.ax ?? null, screen_capture: t.screen_capture ?? null, ...(t.ax ? {} : { next: 'a person turns on "Ouro Reins Agent" in System Settings > Privacy & Security > Accessibility: hackamore agent grant --person-here' }) };
+  if (failed) return { ok: false, state: 'launchd', why: failed };
+  return { ok: t.ok, state: t.ok ? 'installed' : 'not-answering', version: m.version, ...(have ? { from: have } : {}), signed: m.signed, ax: t.ax ?? null, screen_capture: t.screen_capture ?? null, ...(t.ax ? {} : { next: 'a person turns on "Ouro Reins Agent" in System Settings > Privacy & Security > Accessibility: hackamore agent grant --person-here' }) };
 }
 
-export async function status() {
-  let t = await ping();
-  if (!t.ok && fs.existsSync(LEGACY_SOCK)) t = await ping(3000, LEGACY_SOCK);
+export async function status({ fetchFn = fetch } = {}) {
+  const installed = installedVersion();
+  const [t, published] = await Promise.all([ping(), installed ? getRelease(MANIFEST_NAME, fetchFn, 3000).then((x) => JSON.parse(String(x)).version, () => null) : null]);
   let m = null; try { m = JSON.parse(fs.readFileSync(path.join(DIST, MANIFEST_NAME), 'utf8')); } catch { /* none */ }
-  return { ok: Boolean(t.ok), running: Boolean(t.ok), installed: installedVersion(), dist: m?.version || null, source: sourceVersion(), ax: t.ax ?? null, screen_capture: t.screen_capture ?? null, pid: t.pid ?? null };
+  const update = published && installed ? published !== installed : null; // null: GitHub didn't say
+  return { ok: Boolean(t.ok), running: Boolean(t.ok), installed, published, update, ...(update ? { next: 'hackamore agent install --when-idle' } : {}), dist: m?.version || null, source: sourceVersion(), ax: t.ax ?? null, screen_capture: t.screen_capture ?? null, pid: t.pid ?? null };
 }
 
 export async function grant({ personHere = false, screen = true } = {}) {
   if (!personHere) return { ok: false, state: 'needs-person', why: 'grant raises a macOS dialog on the screen: only with --person-here, when someone is at the Mac to answer it' };
-  const e = new SocketEngine(SOCK);
+  const e = new SocketEngine(agentSocket());
   const r = await e.req('request-trust', { screen }, 5000);
   e.stop();
   return { ok: Boolean(r.ok), ax: r.ax ?? null, screen_capture: r.screen_capture ?? null, next: r.ax ? null : 'macOS showed its dialog: Open System Settings, turn on "Ouro Reins Agent", enter the Mac\'s password there' };
 }
 
-export async function main({ action: sub = 'status', from = null, force, 'developer-id': developerId, 'ad-hoc': adHoc, notarize, 'person-here': personHere } = {}) {
+export async function main({ action: sub = 'status', from = null, force, 'when-idle': whenIdle, 'developer-id': developerId, 'ad-hoc': adHoc, notarize, 'person-here': personHere } = {}) {
   let r;
   if (sub === 'build') r = build({ developerId: developerId ? true : adHoc ? false : 'auto', notarizeIt: Boolean(notarize) });
-  else if (sub === 'install') r = await install({ force: Boolean(force), from });
+  else if (sub === 'install') r = await install({ force: Boolean(force), from, whenIdle: Boolean(whenIdle) });
   else if (sub === 'status') r = await status();
   else if (sub === 'grant') r = await grant({ personHere: Boolean(personHere) });
-  else throw new Error('usage: hackamore agent build [--developer-id|--ad-hoc] [--notarize] | install [--from <dir>] [--force] | status | grant --person-here');
+  else throw new Error('usage: hackamore agent build [--developer-id|--ad-hoc] [--notarize] | install [--from <dir>] [--force] [--when-idle] | status | grant --person-here');
   console.log(JSON.stringify({ machine: os.hostname(), sub, ...r }));
   return r.ok ? 0 : 1;
 }

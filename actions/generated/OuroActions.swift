@@ -933,14 +933,16 @@ public struct AgentInput: Codable, Sendable, Hashable {
     public var action: AgentActionValue?
     public var from: String?
     public var force: Bool?
+    public var whenIdle: Bool?
     public var developerId: Bool?
     public var adHoc: Bool?
     public var notarize: Bool?
     public var personHere: Bool?
-    public init(action: AgentActionValue? = nil, from: String? = nil, force: Bool? = nil, developerId: Bool? = nil, adHoc: Bool? = nil, notarize: Bool? = nil, personHere: Bool? = nil) {
+    public init(action: AgentActionValue? = nil, from: String? = nil, force: Bool? = nil, whenIdle: Bool? = nil, developerId: Bool? = nil, adHoc: Bool? = nil, notarize: Bool? = nil, personHere: Bool? = nil) {
         self.action = action
         self.from = from
         self.force = force
+        self.whenIdle = whenIdle
         self.developerId = developerId
         self.adHoc = adHoc
         self.notarize = notarize
@@ -1003,6 +1005,8 @@ public struct AgentIntent: AppIntent {
     public var from: String?
     @Parameter(title: "Force", description: "With install: replace what is installed.")
     public var force: Bool?
+    @Parameter(title: "When idle", description: "With install: only update an agent that is already here, and only while no session is using it. For a schedule.")
+    public var whenIdle: Bool?
     @Parameter(title: "Developer ID", description: "With build: sign with a Developer ID certificate.")
     public var developerId: Bool?
     @Parameter(title: "Ad hoc", description: "With build: sign ad hoc.")
@@ -1019,6 +1023,7 @@ public struct AgentIntent: AppIntent {
         self.action = input.action
         self.from = input.from
         self.force = input.force
+        self.whenIdle = input.whenIdle
         self.developerId = input.developerId
         self.adHoc = input.adHoc
         self.notarize = input.notarize
@@ -1026,7 +1031,7 @@ public struct AgentIntent: AppIntent {
     }
 
     public var input: AgentInput {
-        AgentInput(action: action, from: from, force: force, developerId: developerId, adHoc: adHoc, notarize: notarize, personHere: personHere)
+        AgentInput(action: action, from: from, force: force, whenIdle: whenIdle, developerId: developerId, adHoc: adHoc, notarize: notarize, personHere: personHere)
     }
 
     @MainActor

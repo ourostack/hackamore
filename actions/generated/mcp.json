@@ -317,6 +317,10 @@
             "type": "boolean",
             "description": "With install: replace what is installed."
           },
+          "whenIdle": {
+            "type": "boolean",
+            "description": "With install: only update an agent that is already here, and only while no session is using it. For a schedule."
+          },
           "developerId": {
             "type": "boolean",
             "description": "With build: sign with a Developer ID certificate."

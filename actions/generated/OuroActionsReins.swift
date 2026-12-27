@@ -30,7 +30,7 @@ extension JourneyInput: ReinsInput {
 }
 
 extension AgentInput: ReinsInput {
-    public static var reinsSchema: ReinsSchema { .object(properties: ["action": .oneOf(["status", "install", "build", "grant"]), "from": .string, "force": .boolean, "developerId": .boolean, "adHoc": .boolean, "notarize": .boolean, "personHere": .boolean], required: []) }
+    public static var reinsSchema: ReinsSchema { .object(properties: ["action": .oneOf(["status", "install", "build", "grant"]), "from": .string, "force": .boolean, "whenIdle": .boolean, "developerId": .boolean, "adHoc": .boolean, "notarize": .boolean, "personHere": .boolean], required: []) }
 }
 
 extension WireInput: ReinsInput {
