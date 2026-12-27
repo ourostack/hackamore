@@ -9,7 +9,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
-const { notaryAuth, notarize, plistSocket, launchPlist, isIdle, cpuTime, IDLE, lock } = await import(path.join(ROOT, 'src/agent.mjs'));
+const { notaryAuth, notarize, plistSocket, launchPlist, isIdle, cpuTime, IDLE, lock, fetchManifest, fetchArchive } = await import(path.join(ROOT, 'src/agent.mjs'));
 
 test('notaryAuth: an API key wins over an Apple ID, and nothing is a null', () => {
   const key = { APPLE_API_KEY_PATH: '/k.p8', APPLE_API_KEY_ID: 'KID', APPLE_API_ISSUER: 'ISS' };
@@ -98,6 +98,33 @@ test('an update keeps the socket sessions already use', () => {
   const at = '/Users/a/Library/Caches/mac-ui/reins-agent.sock';
   assert.equal(plistSocket(launchPlist('/a/b', at)), at);
   assert.equal(plistSocket('nothing here'), null);
+});
+
+test('an install takes both files from one release, though a newer one is published in between', async () => {
+  const dest = fs.mkdtempSync(path.join(os.tmpdir(), 'hackamore-release-'));
+  const at = 'https://github.com/ourostack/hackamore/releases';
+  let latest = 'v1';
+  let moved = false;
+  const fetchFn = async (url, { redirect }) => {
+    if (moved && url.includes('ourostack/hackamore')) return new Response(null, { status: 301, headers: { location: url.replace('ourostack/hackamore', 'ourostack/renamed') } });
+    const [, name] = url.match(/\/latest\/download\/(.+)$/) || [];
+    const to = name ? `${at}/download/${latest}/${name}` : url;
+    if (name && redirect === 'manual') return new Response(null, { status: 302, headers: { location: to } });
+    const [, tag, file] = to.match(/\/download\/(v\d)\/(.+)$/);
+    return new Response(file.endsWith('.json') ? JSON.stringify({ version: tag }) : `${tag}'s archive`);
+  };
+  const b = await fetchManifest({ released: true, fetchFn });
+  latest = 'v2';
+  assert.equal(b.m.version, 'v1');
+  assert.equal(fs.readFileSync(await fetchArchive({ ...b, dest, fetchFn }), 'utf8'), "v1's archive");
+  const next = await fetchManifest({ released: true, fetchFn });
+  assert.equal(next.m.version, 'v2');
+  assert.equal(fs.readFileSync(await fetchArchive({ ...next, dest, fetchFn }), 'utf8'), "v2's archive");
+  moved = true;
+  const after = await fetchManifest({ released: true, fetchFn });
+  assert.equal(after.m.version, 'v2');
+  await assert.rejects(fetchArchive({ dir: null, dest, fetchFn }), /the release its manifest came from/);
+  await assert.rejects(fetchManifest({ released: true, fetchFn: async () => new Response('', { status: 503 }) }), /HTTP 503/);
 });
 
 test('idle: the agent says when it was last used; an older one is judged by its processor time', async () => {
