@@ -3,7 +3,7 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -94,8 +94,43 @@ test('two installs at once: the second leaves it to the first', { skip, timeout:
   assert.deepEqual(both.map((r) => r.state), ['installed', 'busy']);
 });
 
-test('an install that was cut short is finished, not taken for no agent', { skip, timeout: 180000 }, async () => {
-  fs.renameSync(AG.APP, path.join(tmp('cut-short'), 'gone.app'));
+// Kill an install as soon as `when` is true.
+async function cutShort(from, when) {
+  const p = spawn(process.execPath, [path.join(ROOT, 'bin/hackamore.mjs'), 'agent', 'install', '--from', from], { stdio: 'ignore' });
+  const ended = new Promise((r) => p.on('exit', (code, signal) => r(signal || code)));
+  const end = Date.now() + 60000;
+  while (!when() && Date.now() < end) await sleep(2);
+  p.kill('SIGKILL');
+  assert.equal(await ended, 'SIGKILL', 'the install ended before it could be cut short');
+}
+const version = () => String(spawnSync('/usr/bin/defaults', ['read', path.join(AG.APP, 'Contents/Info'), 'CFBundleVersion'], { encoding: 'utf8' }).stdout).trim();
+
+test('an update that was cut short with a broken build in place is undone by the next pass', { skip, timeout: 240000 }, async () => {
+  const good = version();
+  await cutShort(variant('cut', '/usr/bin/false'), () => version() === 'cut');
+  assert.equal(version(), 'cut');
+  const r = await AG.install({ whenIdle: true, from: variant('later') });
+  assert.equal(r.state, 'rolled-back', JSON.stringify(r));
+  assert.equal(version(), good);
+  assert.equal((await AG.status()).running, true);
+});
+
+test('an update that was cut short with a good build in place is finished by the next pass', { skip, timeout: 240000 }, async () => {
+  await cutShort(variant('fine'), () => version() === 'fine');
+  const r = await AG.install({ whenIdle: true, from: variant('later-still') });
+  assert.equal(r.state, 'installed', JSON.stringify(r));
+  assert.equal(r.version, 'fine');
+});
+
+test('an agent whose app has gone is installed again', { skip, timeout: 180000 }, async () => {
+  fs.renameSync(AG.APP, path.join(tmp('gone'), 'gone.app'));
   const r = await AG.install({ whenIdle: true, from: variant('four') });
   assert.equal(r.state, 'installed', JSON.stringify(r));
+});
+
+test('an install by hand puts the old build back too', { skip, timeout: 180000 }, async () => {
+  const r = await AG.install({ from: variant('broken-by-hand', '/usr/bin/false') });
+  assert.equal(r.state, 'rolled-back', JSON.stringify(r));
+  assert.equal(r.running, true);
+  assert.equal(version(), 'four');
 });
