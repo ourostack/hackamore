@@ -1,0 +1,44 @@
+name: Probe 1150
+on:
+  push:
+    branches: [probe/see-it-working-1150]
+permissions:
+  contents: read
+jobs:
+  hackamore:
+    name: hackamore ${{ matrix.tag }}
+    runs-on: macos-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        tag: [v0.1.474, v0.1.475]
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - run: bash probe-1150/setup.sh
+      - run: git clone -q --depth 1 --branch ${{ matrix.tag }} https://github.com/ourostack/hackamore hk && git -C hk log -1 --oneline
+      - run: node probe-1150/hackamore.mjs ${{ matrix.tag }}
+  housesitter:
+    name: housesitter ${{ matrix.tag }}
+    runs-on: macos-latest
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        tag: [v0.6.196, v0.6.197]
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - run: bash probe-1150/setup.sh
+      - run: npm install -g github:ourostack/housesitter#${{ matrix.tag }}
+      - run: housesitter --version
+      - run: node probe-1150/housesitter.mjs ${{ matrix.tag }}
