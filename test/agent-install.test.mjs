@@ -115,6 +115,32 @@ test('an update that was cut short with a broken build in place is undone by the
   assert.equal((await AG.status()).running, true);
 });
 
+test('a rollback that was cut short is carried through, whichever step it reached', { skip, timeout: 300000 }, async () => {
+  const good = version();
+  const journal = path.join(os.homedir(), 'Library/Caches/hackamore/agent-swap.json');
+  // killed before the old app was back, and killed after it but before it was started
+  for (const back of [false, true]) {
+    const aside = tmp('aside');
+    const previous = path.join(aside, 'previous.app');
+    const was = (await AG.status()).pid;
+    if (!back) {
+      fs.cpSync(AG.APP, previous, { recursive: true });
+      const bad = variant('half', '/usr/bin/false');
+      fs.renameSync(AG.APP, path.join(aside, 'was.app'));
+      execFileSync('/usr/bin/tar', ['-xzf', path.join(bad, AG.TGZ_NAME), '-C', path.dirname(AG.APP)]);
+    }
+    fs.writeFileSync(journal, JSON.stringify({ version: 'half', from: good, previous, undo: 'the new build has no Accessibility grant' }));
+    const r = await AG.install({ whenIdle: true, from: variant('later') });
+    assert.equal(r.state, 'rolled-back', JSON.stringify(r));
+    assert.equal(r.running, true);
+    assert.equal(version(), good);
+    const st = await AG.status();
+    assert.notEqual(st.pid, was, 'the old app was started again');
+    assert.equal(st.failed_update.version, 'half');
+    assert.equal(fs.existsSync(journal), false);
+  }
+});
+
 test('an update that was cut short with a good build in place is finished by the next pass', { skip, timeout: 240000 }, async () => {
   await cutShort(variant('fine'), () => version() === 'fine');
   const r = await AG.install({ whenIdle: true, from: variant('later-still') });

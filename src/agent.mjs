@@ -323,6 +323,21 @@ const failedUpdate = () => { const f = readJson(FAILED); return f && Date.now() 
 // between is settled by the next one.
 const SWAP = path.join(CACHE, 'agent-swap.json');
 
+// Put the old app back and start it. It says so first, so that a pass after a cut-short one carries on from any step.
+async function undo(swap, sock, why) {
+  fs.writeFileSync(FAILED, JSON.stringify({ version: swap.version, at: new Date().toISOString(), why }));
+  fs.writeFileSync(SWAP, JSON.stringify({ ...swap, undo: why }));
+  if (fs.existsSync(swap.previous)) {
+    if (fs.existsSync(APP)) fs.renameSync(APP, path.join(path.dirname(swap.previous), `failed-${Date.now()}.app`));
+    fs.renameSync(swap.previous, APP);
+  }
+  const unproved = agentPid();
+  await start(launchPlist(path.join(APP, 'Contents/MacOS', EXE), sock));
+  const back = await answers(sock, unproved);
+  fs.rmSync(SWAP, { force: true });
+  return { ok: false, state: 'rolled-back', version: swap.from, failed: swap.version, running: Boolean(back.ok), ax: back.ax ?? null, why };
+}
+
 // Start the app that was just put in place. If it is worse than the one it replaced, put that one back.
 async function prove(swap, sock) {
   const plist = launchPlist(path.join(APP, 'Contents/MacOS', EXE), sock);
@@ -330,17 +345,7 @@ async function prove(swap, sock) {
   let t = { ok: false };
   const failed = await start(plist);
   if (!failed) t = await answers(sock, oldPid);
-  if (swap.previous && (!t.ok || (swap.granted && !t.ax))) {
-    const why = failed || (t.ok ? 'the new build has no Accessibility grant' : 'the new build did not answer');
-    fs.renameSync(APP, path.join(path.dirname(swap.previous), `failed-${Date.now()}.app`));
-    fs.renameSync(swap.previous, APP);
-    const unproved = agentPid();
-    await start(plist);
-    const back = await answers(sock, unproved);
-    fs.writeFileSync(FAILED, JSON.stringify({ version: swap.version, at: new Date().toISOString(), why }));
-    fs.rmSync(SWAP, { force: true });
-    return { ok: false, state: 'rolled-back', version: swap.from, failed: swap.version, running: Boolean(back.ok), ax: back.ax ?? null, why };
-  }
+  if (swap.previous && (!t.ok || (swap.granted && !t.ax))) return undo(swap, sock, failed || (t.ok ? 'the new build has no Accessibility grant' : 'the new build did not answer'));
   fs.rmSync(SWAP, { force: true });
   if (swap.previous) try { fs.renameSync(swap.previous, path.join(os.homedir(), '.Trash', `${APP_NAME}-${swap.from || 'old'}-${Date.now()}.app`)); } catch { /* macOS may keep a background job out of the Trash; it stays in the cache */ }
   if (failed) return { ok: false, state: 'launchd', why: failed };
@@ -352,9 +357,9 @@ async function prove(swap, sock) {
 async function settle(sock, whenIdle) {
   const swap = readJson(SWAP);
   if (!swap) return null;
-  if (swap.previous && fs.existsSync(swap.previous) && fs.existsSync(APP)) {
+  if (swap.undo || (swap.previous && fs.existsSync(swap.previous) && fs.existsSync(APP))) {
     if (whenIdle && !(await isIdle(ping))) return { ok: true, state: 'busy', version: swap.version };
-    return prove(swap, sock);
+    return swap.undo ? undo(swap, sock, swap.undo) : prove(swap, sock);
   }
   if (swap.previous && fs.existsSync(swap.previous)) fs.renameSync(swap.previous, APP);
   fs.rmSync(SWAP, { force: true });
@@ -374,7 +379,7 @@ async function installLocked({ force = false, from = null, whenIdle = false, fet
   try { b = await fetchManifest({ from, released: whenIdle, fetchFn }); } catch (e) { return noBuild(e); }
   const m = b.m;
   const before = have ? await ping() : { ok: false };
-  if (!force && (have === m.version || (whenIdle && !from && have && !isNewer(m)))) {
+  if (!force && have === m.version) {
     if (before.ok) return { ok: true, state: 'current', version: have, ax: before.ax, screen_capture: before.screen_capture };
     if (whenIdle) return { ok: true, state: 'current', version: have, answers: false }; // launchd keeps it running
   }
@@ -409,23 +414,21 @@ async function installLocked({ force = false, from = null, whenIdle = false, fet
   fs.mkdirSync(path.dirname(sock), { recursive: true, mode: 0o700 });
   const swap = { version: m.version, from: have, signed: m.signed, previous: fs.existsSync(APP) ? path.join(work, 'previous.app') : null, granted: whenIdle && Boolean(before.ax) };
   fs.writeFileSync(SWAP, JSON.stringify(swap));
-  if (swap.previous) fs.renameSync(APP, swap.previous);
-  fs.renameSync(fresh, APP);
+  try {
+    if (swap.previous) fs.renameSync(APP, swap.previous);
+    fs.renameSync(fresh, APP);
+  } catch (e) {
+    await settle(sock, false);
+    return { ok: false, state: 'not-swapped', version: have, why: e.message };
+  }
   return prove(swap, sock);
-}
-
-// Versions are hashes of the engine's source, so they don't say which is newer; the time it was built does. Someone's own
-// build, newer than the release, stays.
-function isNewer(m) {
-  try { return fs.statSync(path.join(APP, 'Contents/MacOS', EXE)).mtimeMs < Date.parse(m.built); } catch { return true; }
 }
 
 export async function status({ fetchFn = fetch } = {}) {
   const installed = installedVersion();
-  const [t, release] = await Promise.all([ping(), installed ? getRelease(MANIFEST_NAME, fetchFn, 3000).then((x) => JSON.parse(String(x)), () => null) : null]);
+  const [t, published] = await Promise.all([ping(), installed ? getRelease(MANIFEST_NAME, fetchFn, 3000).then((x) => JSON.parse(String(x)).version, () => null) : null]);
   let m = null; try { m = JSON.parse(fs.readFileSync(path.join(DIST, MANIFEST_NAME), 'utf8')); } catch { /* none */ }
-  const published = release?.version ?? null;
-  const update = published && installed ? published !== installed && isNewer(release) : null; // null: GitHub didn't say
+  const update = published && installed ? published !== installed : null; // null: GitHub didn't say
   const failed = failedUpdate();
   return { ok: Boolean(t.ok), running: Boolean(t.ok), installed, published, update, ...(failed ? { failed_update: failed } : {}), ...(update ? { next: `hackamore agent install${failed?.version === published ? '' : ' --when-idle'}` } : {}), dist: m?.version || null, source: sourceVersion(), ax: t.ax ?? null, screen_capture: t.screen_capture ?? null, pid: t.pid ?? null };
 }
