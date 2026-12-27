@@ -1,0 +1,23 @@
+name: Probe the resident engine
+on:
+  push:
+    branches: ['probe/reins-agent-sockets']
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - run: node --test test/engine-resident.test.mjs test/engine.test.mjs
+      - run: |
+          swiftc -O probe/before.swift -o /tmp/before
+          swiftc -O swift/ax-engine.swift -o /tmp/after
+      - if: always()
+        run: node probe/ops.mjs /tmp/before
+      - if: always()
+        run: node probe/ops.mjs /tmp/after
