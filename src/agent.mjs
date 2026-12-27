@@ -228,7 +228,8 @@ async function fetchArchive({ dir, dest, fetchFn }) {
 }
 
 // Idle: no session has read or driven an app through the agent for this long. It says so itself (used_ms_ago). One from
-// before it could is judged by its processor time: a watcher that lists the windows every second costs it 0.01 s a minute.
+// before it could, or one that new clients can't reach, is judged by its processor time: a watcher that lists the windows
+// every second costs it 0.01 s a minute.
 export const IDLE = { seconds: 30, cpuSeconds: 0.05 };
 // `ps -o time=`: "[dd-][hh:]mm:ss.ss", in seconds.
 export function cpuTime(text) {
@@ -238,18 +239,27 @@ export function cpuTime(text) {
   return Number.isFinite(secs) ? secs + Number(m[1] || 0) * 86400 : null;
 }
 const cpuOf = (pid) => cpuTime(sh('/bin/ps', ['-o', 'time=', '-p', String(pid)]).stdout);
-export async function isIdle(ask, { cpu = cpuOf, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), idle = IDLE } = {}) {
+const waitMs = (ms) => new Promise((r) => setTimeout(r, ms));
+export async function isIdle(ask, { cpu = cpuOf, sleep = waitMs, idle = IDLE, running = agentPid } = {}) {
   const t = await ask();
-  if (!t.ok) return false; // it can't answer now, so it may be in the middle of something
-  if ('used_ms_ago' in t) return t.used_ms_ago == null || t.used_ms_ago >= idle.seconds * 1000;
-  const start = cpu(t.pid);
+  if (t.error === 'engine-timeout') return false; // it is there and can't answer now: it may be in the middle of something
+  if (t.ok && 'used_ms_ago' in t) return t.used_ms_ago == null || t.used_ms_ago >= idle.seconds * 1000;
+  // A client that is already connected can still be using an agent that nobody new can reach.
+  const pid = t.ok ? t.pid : running();
+  if (pid == null) return true; // it isn't running
+  const start = cpu(pid);
   if (start == null) return false;
   for (let s = 0; s < idle.seconds; s++) {
     await sleep(1000);
-    const now = cpu(t.pid);
-    if (now == null || now - start >= idle.cpuSeconds) return false;
+    const now = cpu(pid);
+    if (now == null) return !t.ok; // it ended by itself: one that keeps ending has no session to lose
+    if (now - start >= idle.cpuSeconds) return false;
   }
-  return (await ask()).ok; // an action that only waits costs nothing, but keeps it from answering
+  return !t.ok || (await ask()).ok; // an action that only waits costs nothing, but keeps it from answering
+}
+function agentPid() {
+  const r = sh('/bin/launchctl', ['print', `gui/${process.getuid()}/${LABEL}`]);
+  return r.status === 0 ? Number((r.stdout.match(/^\s*pid = (\d+)/m) || [])[1]) || null : null;
 }
 
 // macOS gives the grant to whatever meets the installed app's designated requirement. A build that doesn't would lose it.
@@ -287,46 +297,94 @@ async function answers(sock, oldPid) {
   return { ok: false };
 }
 
-// One install at a time: a schedule and a person, or two schedules, would swap the app under each other.
+// One install at a time: a schedule and a person, or two schedules, would swap the app under each other. The kernel holds the
+// lock (macOS's O_EXLOCK) and lets go when the process ends, however it ends.
 const LOCK = path.join(CACHE, 'agent-install.lock');
-function lock() {
-  fs.mkdirSync(CACHE, { recursive: true, mode: 0o700 });
-  for (let i = 0; i < 2; i++) {
-    try { fs.writeFileSync(LOCK, String(process.pid), { flag: 'wx' }); return true; } catch (e) { if (e.code !== 'EEXIST') throw e; }
-    const pid = Number(fs.readFileSync(LOCK, 'utf8'));
-    try { process.kill(pid || process.pid, 0); return false; } catch (e) { if (e.code === 'EPERM') return false; }
-    fs.rmSync(LOCK, { force: true }); // whoever held it is gone
-  }
-  return false;
+const O_EXLOCK = 0x20;
+export function lock(file = LOCK) {
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  const { O_RDWR, O_CREAT, O_NONBLOCK } = fs.constants;
+  try { return fs.openSync(file, O_RDWR | O_CREAT | O_NONBLOCK | O_EXLOCK, 0o600); } catch (e) { if (e.code === 'EAGAIN') return null; throw e; }
 }
 
 export async function install(o = {}) {
-  if (!lock()) return o.whenIdle ? { ok: true, state: 'busy', why: 'another install is running' } : { ok: false, state: 'already-running', why: 'another hackamore agent install is running. Fix: wait for it, then hackamore agent status' };
-  try { return await installLocked(o); } finally { fs.rmSync(LOCK, { force: true }); }
+  const held = lock();
+  if (held == null) return o.whenIdle ? { ok: true, state: 'busy', why: 'another install is running' } : { ok: false, state: 'already-running', why: 'another hackamore agent install is running. Fix: wait for it, then hackamore agent status' };
+  try { return await installLocked(o); } finally { fs.closeSync(held); }
 }
 
-// The release this Mac already tried and put back, so a schedule doesn't restart the agent for it again and again.
+const readJson = (file) => { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; } };
+// The release this Mac tried and put back. A schedule leaves it a day, so it neither restarts the agent for it every hour nor
+// gives up on it because the Mac was slow once.
 const FAILED = path.join(CACHE, 'agent-failed-update.json');
-const failedVersion = () => { try { return JSON.parse(fs.readFileSync(FAILED, 'utf8')).version; } catch { return null; } };
+const failedUpdate = () => { const f = readJson(FAILED); return f && Date.now() - Date.parse(f.at) < 86400000 ? f : null; };
+
+// Written before the app is swapped and removed once the new one has proved itself, so an install that is cut short in
+// between is settled by the next one.
+const SWAP = path.join(CACHE, 'agent-swap.json');
+
+// Start the app that was just put in place. If it is worse than the one it replaced, put that one back.
+async function prove(swap, sock) {
+  const plist = launchPlist(path.join(APP, 'Contents/MacOS', EXE), sock);
+  const oldPid = agentPid();
+  let t = { ok: false };
+  const failed = await start(plist);
+  if (!failed) t = await answers(sock, oldPid);
+  if (swap.previous && (!t.ok || (swap.granted && !t.ax))) {
+    const why = failed || (t.ok ? 'the new build has no Accessibility grant' : 'the new build did not answer');
+    fs.renameSync(APP, path.join(path.dirname(swap.previous), `failed-${Date.now()}.app`));
+    fs.renameSync(swap.previous, APP);
+    const unproved = agentPid();
+    await start(plist);
+    const back = await answers(sock, unproved);
+    fs.writeFileSync(FAILED, JSON.stringify({ version: swap.version, at: new Date().toISOString(), why }));
+    fs.rmSync(SWAP, { force: true });
+    return { ok: false, state: 'rolled-back', version: swap.from, failed: swap.version, running: Boolean(back.ok), ax: back.ax ?? null, why };
+  }
+  fs.rmSync(SWAP, { force: true });
+  if (swap.previous) try { fs.renameSync(swap.previous, path.join(os.homedir(), '.Trash', `${APP_NAME}-${swap.from || 'old'}-${Date.now()}.app`)); } catch { /* macOS may keep a background job out of the Trash; it stays in the cache */ }
+  if (failed) return { ok: false, state: 'launchd', why: failed };
+  return { ok: t.ok, state: t.ok ? 'installed' : 'not-answering', version: swap.version, ...(swap.from ? { from: swap.from } : {}), signed: swap.signed, pid: t.pid ?? null, ax: t.ax ?? null, screen_capture: t.screen_capture ?? null, ...(t.ax ? {} : { next: 'a person turns on "Ouro Reins Agent" in System Settings > Privacy & Security > Accessibility: hackamore agent grant --person-here' }) };
+}
+
+// An install that was cut short left the old app aside. With no new one in place, the old one goes back; a new one that
+// nobody has proved is proved now.
+async function settle(sock, whenIdle) {
+  const swap = readJson(SWAP);
+  if (!swap) return null;
+  if (swap.previous && fs.existsSync(swap.previous) && fs.existsSync(APP)) {
+    if (whenIdle && !(await isIdle(ping))) return { ok: true, state: 'busy', version: swap.version };
+    return prove(swap, sock);
+  }
+  if (swap.previous && fs.existsSync(swap.previous)) fs.renameSync(swap.previous, APP);
+  fs.rmSync(SWAP, { force: true });
+  if (fs.existsSync(APP) && agentPid() == null) await start(launchPlist(path.join(APP, 'Contents/MacOS', EXE), sock));
+  return null;
+}
 
 async function installLocked({ force = false, from = null, whenIdle = false, fetchFn = fetch } = {}) {
+  const sock = agentSocket();
+  const settled = await settle(sock, whenIdle);
+  if (settled && whenIdle) return settled;
   const have = installedVersion();
-  // A LaunchAgent with no app is an install that was cut short: that one is finished, not left.
+  // A LaunchAgent with no app is an agent somebody wants here.
   if (whenIdle && !have && !readPlist()) return { ok: true, state: 'not-installed' };
   const noBuild = (e) => ({ ok: false, state: 'no-build', why: `${e.message}. Fix: hackamore agent build, or install from a release: https://github.com/ourostack/hackamore/releases` });
   let b;
   try { b = await fetchManifest({ from, released: whenIdle, fetchFn }); } catch (e) { return noBuild(e); }
   const m = b.m;
   const before = have ? await ping() : { ok: false };
-  if (!force && have === m.version) {
+  if (!force && (have === m.version || (whenIdle && !from && have && !isNewer(m)))) {
     if (before.ok) return { ok: true, state: 'current', version: have, ax: before.ax, screen_capture: before.screen_capture };
     if (whenIdle) return { ok: true, state: 'current', version: have, answers: false }; // launchd keeps it running
   }
-  // It is there but too busy to answer: some action has it.
   const busy = { ok: true, state: 'busy', version: have, published: m.version };
-  if (whenIdle && before.error === 'engine-timeout') return busy;
-  if (whenIdle && !force && failedVersion() === m.version) return { ok: true, state: 'failed-before', version: have, failed: m.version, why: 'this release was tried here and put back; the next one is tried. To try it again: hackamore agent install' };
-  const work = path.join(CACHE, `agent-install-${m.version}-${process.pid}`);
+  if (whenIdle) {
+    const f = failedUpdate();
+    if (!force && f?.version === m.version) return { ok: true, state: 'failed-before', version: have, failed: m.version, why: `${f.why}, so it was put back; it is tried again a day later. To try it now: hackamore agent install` };
+    if (!(await isIdle(ping))) return busy;
+  }
+  const work = path.join(CACHE, `agent-install-${m.version}-${process.pid}-${Date.now()}`);
   fs.mkdirSync(work, { recursive: true, mode: 0o700 });
   let tgz;
   try { tgz = await fetchArchive({ dir: b.dir, dest: work, fetchFn }); } catch (e) { return noBuild(e); }
@@ -344,42 +402,32 @@ async function installLocked({ force = false, from = null, whenIdle = false, fet
   if (v.status !== 0 || !trusted) return { ok: false, state: 'bad-signature', why: `codesign: ${(v.stderr || '').trim().slice(0, 200)} team=${team} cdhash=${cd}` };
   // An agent that doesn't answer can't say whether it holds the grant, so it counts as holding it.
   if (whenIdle && have && (before.ax || !before.ok) && !keepsGrant(fresh)) return { ok: false, state: 'would-lose-grant', version: have, why: 'the new build is signed differently, so macOS would take its Accessibility grant away. Fix: with a person at the Mac, hackamore agent install, then hackamore agent grant --person-here' };
-  if (whenIdle && before.ok && !(await isIdle(ping))) return busy;
+  // A session may have started during the download.
+  if (whenIdle && !(await isIdle(ping))) return busy;
 
-  const sock = agentSocket();
-  const plist = launchPlist(path.join(APP, 'Contents/MacOS', EXE), sock);
   fs.mkdirSync(APPS, { recursive: true });
   fs.mkdirSync(path.dirname(sock), { recursive: true, mode: 0o700 });
-  // The old app stays beside the new one's download until the new one answers.
-  const old = fs.existsSync(APP) ? path.join(work, 'previous.app') : null;
-  const putBack = () => { if (!old || !fs.existsSync(old)) return; if (fs.existsSync(APP)) fs.renameSync(APP, path.join(work, 'failed.app')); fs.renameSync(old, APP); };
-  let failed, t = { ok: false };
-  try {
-    if (old) fs.renameSync(APP, old);
-    fs.renameSync(fresh, APP);
-    failed = await start(plist);
-    if (!failed) t = await answers(sock, before.pid);
-  } catch (e) { failed = e.message; }
-  // Worse than what was here: put that back. An update may not cost the Mac its agent or its grant.
-  if (old && (before.ok || whenIdle) && (!t.ok || (whenIdle && before.ax && !t.ax))) {
-    const why = failed || (t.ok ? 'the new build has no Accessibility grant' : 'the new build did not answer');
-    putBack();
-    await start(plist);
-    const back = await answers(sock, t.pid);
-    fs.writeFileSync(FAILED, JSON.stringify({ version: m.version, at: new Date().toISOString(), why }));
-    return { ok: false, state: 'rolled-back', version: have, failed: m.version, running: Boolean(back.ok), ax: back.ax ?? null, why };
-  }
-  if (old) try { fs.renameSync(old, path.join(os.homedir(), '.Trash', `${APP_NAME}-${have || 'old'}-${Date.now()}.app`)); } catch { /* macOS may keep a background job out of the Trash; it stays in the cache */ }
-  if (failed) return { ok: false, state: 'launchd', why: failed };
-  return { ok: t.ok, state: t.ok ? 'installed' : 'not-answering', version: m.version, ...(have ? { from: have } : {}), signed: m.signed, pid: t.pid ?? null, ax: t.ax ?? null, screen_capture: t.screen_capture ?? null, ...(t.ax ? {} : { next: 'a person turns on "Ouro Reins Agent" in System Settings > Privacy & Security > Accessibility: hackamore agent grant --person-here' }) };
+  const swap = { version: m.version, from: have, signed: m.signed, previous: fs.existsSync(APP) ? path.join(work, 'previous.app') : null, granted: whenIdle && Boolean(before.ax) };
+  fs.writeFileSync(SWAP, JSON.stringify(swap));
+  if (swap.previous) fs.renameSync(APP, swap.previous);
+  fs.renameSync(fresh, APP);
+  return prove(swap, sock);
+}
+
+// Versions are hashes of the engine's source, so they don't say which is newer; the time it was built does. Someone's own
+// build, newer than the release, stays.
+function isNewer(m) {
+  try { return fs.statSync(path.join(APP, 'Contents/MacOS', EXE)).mtimeMs < Date.parse(m.built); } catch { return true; }
 }
 
 export async function status({ fetchFn = fetch } = {}) {
   const installed = installedVersion();
-  const [t, published] = await Promise.all([ping(), installed ? getRelease(MANIFEST_NAME, fetchFn, 3000).then((x) => JSON.parse(String(x)).version, () => null) : null]);
+  const [t, release] = await Promise.all([ping(), installed ? getRelease(MANIFEST_NAME, fetchFn, 3000).then((x) => JSON.parse(String(x)), () => null) : null]);
   let m = null; try { m = JSON.parse(fs.readFileSync(path.join(DIST, MANIFEST_NAME), 'utf8')); } catch { /* none */ }
-  const update = published && installed ? published !== installed : null; // null: GitHub didn't say
-  return { ok: Boolean(t.ok), running: Boolean(t.ok), installed, published, update, ...(update ? { next: 'hackamore agent install --when-idle' } : {}), dist: m?.version || null, source: sourceVersion(), ax: t.ax ?? null, screen_capture: t.screen_capture ?? null, pid: t.pid ?? null };
+  const published = release?.version ?? null;
+  const update = published && installed ? published !== installed && isNewer(release) : null; // null: GitHub didn't say
+  const failed = failedUpdate();
+  return { ok: Boolean(t.ok), running: Boolean(t.ok), installed, published, update, ...(failed ? { failed_update: failed } : {}), ...(update ? { next: `hackamore agent install${failed?.version === published ? '' : ' --when-idle'}` } : {}), dist: m?.version || null, source: sourceVersion(), ax: t.ax ?? null, screen_capture: t.screen_capture ?? null, pid: t.pid ?? null };
 }
 
 export async function grant({ personHere = false, screen = true } = {}) {
