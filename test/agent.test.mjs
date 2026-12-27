@@ -102,13 +102,12 @@ test('an update keeps the socket sessions already use', () => {
 
 test('an install takes both files from one release, though a newer one is published in between', async () => {
   const dest = fs.mkdtempSync(path.join(os.tmpdir(), 'hackamore-release-'));
-  const at = 'https://github.com/ourostack/hackamore/releases';
   let latest = 'v1';
   let moved = false;
   const fetchFn = async (url, { redirect }) => {
     if (moved && url.includes('ourostack/hackamore')) return new Response(null, { status: 301, headers: { location: url.replace('ourostack/hackamore', 'ourostack/renamed') } });
     const [, name] = url.match(/\/latest\/download\/(.+)$/) || [];
-    const to = name ? `${at}/download/${latest}/${name}` : url;
+    const to = name ? `${url.split('/latest/')[0]}/download/${latest}/${name}` : url;
     if (name && redirect === 'manual') return new Response(null, { status: 302, headers: { location: to } });
     const [, tag, file] = to.match(/\/download\/(v\d)\/(.+)$/);
     return new Response(file.endsWith('.json') ? JSON.stringify({ version: tag }) : `${tag}'s archive`);
