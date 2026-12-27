@@ -88,8 +88,8 @@ await guarded('ocr', async () => {
   const pic = path.resolve('shot.png'); const shot = sh('screencapture', ['-x', pic]);
   if (!fs.existsSync(pic)) return out({ test: 'ocr', skipped: shot.stderr });
   const pid = await fresh(); const c = await connect(); const pts = [mem(pid).footprint_mb]; let bad = 0;
-  for (let k = 0; k < 6; k++) { for (let i = 0; i < 25; i++) if (!(await c.req('ocr', { file: pic, fast: true }, 60000)).ok) bad++; pts.push(mem(pid).footprint_mb); }
-  c.s.destroy(); out({ test: 'ocr on one open connection', requests: 150, not_ok: bad, footprint_mb_every_25: pts, same_process: agentPid() === pid });
+  for (let k = 0; k < 15; k++) { for (let i = 0; i < 100; i++) if (!(await c.req('ocr', { file: pic, fast: true }, 60000)).ok) bad++; pts.push(mem(pid).footprint_mb); }
+  c.s.destroy(); out({ test: 'ocr on one open connection', requests: 1500, not_ok: bad, footprint_mb_every_100: pts, same_process: agentPid() === pid });
 });
 
 // 6. Clients that come and go: the report's socket count, counted both ways.

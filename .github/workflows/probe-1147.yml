@@ -14,7 +14,8 @@ jobs:
       matrix:
         include:
           - { tag: v0.1.473, how: pinned }
-          - { tag: v0.1.474, how: latest }
+          - { tag: v0.1.474, how: pinned }
+          - { tag: v0.1.475, how: latest }
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
