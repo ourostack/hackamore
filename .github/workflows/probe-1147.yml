@@ -1,0 +1,28 @@
+name: Probe 1147
+on:
+  push:
+    branches: [probe/see-it-working-1147]
+permissions:
+  contents: read
+jobs:
+  try:
+    name: ${{ matrix.tag }}
+    runs-on: macos-latest
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { tag: v0.1.473, how: pinned }
+          - { tag: v0.1.474, how: latest }
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - run: bash probe-1147/setup.sh ${{ matrix.tag }} ${{ matrix.how }}
+      - run: node probe-1147/probe.mjs hk
+      - if: always()
+        run: ls -t ~/Library/Logs/DiagnosticReports | head; tail -5 ~/Library/Logs/ouro-reins-agent.log || true
