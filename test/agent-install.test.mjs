@@ -16,6 +16,7 @@ const AG = await import(path.join(ROOT, 'src/agent.mjs'));
 const { SocketEngine, LEGACY_SOCK } = await import(path.join(ROOT, 'src/ax.mjs'));
 const tmp = (name) => fs.mkdtempSync(path.join(os.tmpdir(), `hackamore-${name}-`));
 let one;
+const stopped = (pid, signal) => process.kill(pid, signal); // SIGSTOP: an agent too busy to answer
 
 // The same app as another version; `exe` replaces its program.
 function variant(version, exe = null) {
@@ -53,6 +54,8 @@ test('an update waits for a session, then reaches it on the same socket', { skip
   assert.equal(was.ok, true, 'the older path was kept');
   await session.req('tree', { pid: process.pid });
   assert.equal((await AG.install({ whenIdle: true, from: two })).state, 'busy');
+  stopped(was.pid, 'SIGSTOP');
+  try { assert.equal((await AG.install({ whenIdle: true, from: two })).state, 'busy', 'no answer means it is in the middle of something'); } finally { stopped(was.pid, 'SIGCONT'); }
   assert.equal((await session.req('trust')).pid, was.pid, 'a busy agent is left alone');
   await sleep(AG.IDLE.seconds * 1000);
   let gap = 0, last = Date.now(), stop = false;
@@ -74,10 +77,25 @@ test('an update waits for a session, then reaches it on the same socket', { skip
 
 test('a build that does not answer is taken out and the old one comes back', { skip, timeout: 180000 }, async () => {
   const good = (await AG.status()).installed;
-  const r = await AG.install({ whenIdle: true, from: variant('broken', '/usr/bin/false') });
+  const broken = variant('broken', '/usr/bin/false');
+  const r = await AG.install({ whenIdle: true, from: broken });
   assert.equal(r.state, 'rolled-back', JSON.stringify(r));
   assert.equal(r.running, true);
   const st = await AG.status();
   assert.equal(st.running, true);
   assert.equal(st.installed, good);
+  assert.equal((await AG.install({ whenIdle: true, from: broken })).state, 'failed-before', 'a schedule does not try it again');
+  assert.equal((await AG.status()).pid, st.pid);
+});
+
+test('two installs at once: the second leaves it to the first', { skip, timeout: 180000 }, async () => {
+  const three = variant('three');
+  const both = await Promise.all([AG.install({ from: three }), AG.install({ whenIdle: true, from: three })]);
+  assert.deepEqual(both.map((r) => r.state), ['installed', 'busy']);
+});
+
+test('an install that was cut short is finished, not taken for no agent', { skip, timeout: 180000 }, async () => {
+  fs.renameSync(AG.APP, path.join(tmp('cut-short'), 'gone.app'));
+  const r = await AG.install({ whenIdle: true, from: variant('four') });
+  assert.equal(r.state, 'installed', JSON.stringify(r));
 });

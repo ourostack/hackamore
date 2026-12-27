@@ -39,7 +39,6 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: 22
-      # A merge to main already passed the required ci check, so the release does not run the suite again; a tag or dispatch does.
       - name: Pick the tag
         run: |
           if [ "$GITHUB_REF_TYPE" = branch ] && [ "$GITHUB_EVENT_NAME" = push ]; then
@@ -49,8 +48,8 @@ jobs:
           else
             echo "TAG=${{ github.event.inputs.tag || github.ref_name }}" >> "$GITHUB_ENV"
           fi
+      # Macs with the agent install a release by themselves, and a pull request's checks run on Linux, where the engine's tests skip.
       - name: Test
-        if: github.event_name != 'push' || github.ref_type == 'tag'
         run: node --test test/*.test.mjs
       - name: Decide how to sign
         id: sign
