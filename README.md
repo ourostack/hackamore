@@ -1,6 +1,6 @@
 <!-- ourostack:brand:start -->
 <p align="center">
-  <a href="https://github.com/ourostack"><img src="https://raw.githubusercontent.com/ourostack/.github/main/brand/headers/ourostack.webp" alt="Ouro, the green snake curled into an O, at dawn in a meadow with its friends: the Factory, the Desk under a blossom tree, a reading lectern, the green Ouro HX card, two people and two robots on a picnic blanket, and a flock of robot sheep by a shepherd's crook" width="100%"></a>
+  <a href="https://github.com/ourostack"><img src="https://raw.githubusercontent.com/ourostack/.github/main/brand/headers/hackamore.webp" alt="A small pink robot in a riding cap leads an old wooden carousel horse by a soft rope through a blossoming orchard, with Ouro, a green snake, riding in the saddle" width="100%"></a>
 </p>
 <!-- ourostack:brand:end -->
 
