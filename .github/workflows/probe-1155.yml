@@ -1,0 +1,28 @@
+name: Probe 1155
+on:
+  push:
+    branches: [probe/see-it-working-1155]
+permissions:
+  contents: read
+jobs:
+  live:
+    name: live ${{ matrix.tag }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 170
+    strategy: { fail-fast: false, matrix: { tag: [v0.1.476, v0.1.477] } }
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with: { node-version: 22 }
+      - run: git clone -q --depth 1 --branch ${{ matrix.tag }} https://github.com/ourostack/hackamore hk && git -C hk log -1 --oneline && node probe-1155/live.mjs hk
+  mac:
+    name: mac ${{ matrix.tag }}
+    runs-on: macos-latest
+    timeout-minutes: 45
+    strategy: { fail-fast: false, matrix: { tag: [v0.1.476, v0.1.477] } }
+    env: { GH_TOKEN: "${{ github.token }}" }
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with: { node-version: 22 }
+      - run: bash probe-1155/mac.sh ${{ matrix.tag }}
