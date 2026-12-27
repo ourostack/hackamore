@@ -37,7 +37,9 @@ async function agent() {
   const p = spawn(bin, ['--socket', sock], { stdio: 'ignore' });
   let ended = null;
   p.on('exit', (code, signal) => { ended = signal || `exit ${code}`; });
-  await until('the agent answering', async () => { const c = await connect(sock).catch(() => null); c?.destroy(); return c; });
+  try {
+    await until('the agent answering', async () => { const c = await connect(sock).catch(() => null); c?.destroy(); return c; });
+  } catch (e) { p.kill('SIGKILL'); throw e; } // a child left running would keep the test file from ending
   return { sock, pid: p.pid, ended: () => ended, stop: () => p.kill('SIGKILL') };
 }
 
