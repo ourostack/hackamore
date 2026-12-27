@@ -1,0 +1,18 @@
+name: Probe an agent update
+on:
+  push:
+    branches: ['probe/reins-agent-update']
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: macos-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - run: node --test test/agent-install.test.mjs test/agent.test.mjs test/engine-resident.test.mjs
+      - if: always()
+        run: bash probe/signed.sh
