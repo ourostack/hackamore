@@ -87,7 +87,7 @@ export async function main(argv, { print: out = (o) => console.log(JSON.stringif
     if (name === 'agent' && parsed.json && (input.action === undefined || input.action === 'status')) {
       const AG = await import('./agent.mjs');
       const st = await AG.status();
-      print({ ...outcome({ action: 'agent status', state: 'done', summary: st.running ? `The resident Ouro Reins Agent is running.${st.update ? ' A newer one is published. Fix: hackamore agent install --when-idle' : ''}` : 'The resident Ouro Reins Agent is not running. Fix: hackamore agent install' }), running: st.running, installed: st.installed, published: st.published, update: st.update, source: st.source });
+      print({ ...outcome({ action: 'agent status', state: 'done', summary: st.running ? `The resident Ouro Reins Agent is running.${st.update ? ` Another build is published.${st.failed_update ? ` This Mac put ${st.failed_update.version} back: ${st.failed_update.why}.` : ''} Fix: ${st.next}` : ''}` : 'The resident Ouro Reins Agent is not running. Fix: hackamore agent install' }), running: st.running, installed: st.installed, published: st.published, update: st.update, ...(st.failed_update ? { failed_update: st.failed_update } : {}), source: st.source });
       return 0;
     }
     if (name === 'gate') return await G.main({ ...input, json: parsed.json });
