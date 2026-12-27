@@ -587,12 +587,52 @@ func respond(_ line: String) -> String {
   return s.replacingOccurrences(of: "\n", with: "\\n")
 }
 
+// One client's connection, from accept to close. A session can hold one open for days, so each read and each reply
+// gives its memory back as it goes: a thread's own autorelease pool empties only when the thread ends (#600).
+func serve(_ c: Int32) {
+  defer { close(c) }
+  var buf = Data()
+  var chunk = [UInt8](repeating: 0, count: 16384)
+  while true {
+    let n = read(c, &chunk, chunk.count)
+    if n < 0 && errno == EINTR { continue }
+    if n <= 0 { return }
+    buf.append(contentsOf: chunk[0..<n])
+    while let nl = buf.firstIndex(of: 0x0A) {
+      let sent: Bool = autoreleasepool {
+        let lineData = buf.subdata(in: buf.startIndex..<nl)
+        buf.removeSubrange(buf.startIndex...nl)
+        guard let line = String(data: lineData, encoding: .utf8), !line.isEmpty else { return true }
+        // requests from every connection run one at a time on the main queue, except OCR (offMain)
+        let out = offMain(line) ? respond(line) : DispatchQueue.main.sync { autoreleasepool { respond(line) } }
+        return send(c, out + "\n")
+      }
+      if !sent { return }
+    }
+  }
+}
+
+func send(_ c: Int32, _ text: String) -> Bool {
+  let bytes = Array(text.utf8)
+  var at = 0
+  while at < bytes.count {
+    let n = bytes[at...].withUnsafeBytes { write(c, $0.baseAddress, $0.count) }
+    if n < 0 && errno == EINTR { continue }
+    if n <= 0 { return false }
+    at += n
+  }
+  return true
+}
+
 // --socket <path>: serve the same lines on a Unix socket (mode 0600), as the resident Ouro Reins Agent run by its
 // own LaunchAgent, so macOS attributes Accessibility to this signed app and not to whatever started it.
 // Otherwise: stdin/stdout, as a child of the process that started it.
 let args = CommandLine.arguments
 if let i = args.firstIndex(of: "--socket"), i + 1 < args.count {
   let path = args[i + 1]
+  // A client that leaves before its reply ends its own connection (write fails with EPIPE), never the agent. Not
+  // SO_NOSIGPIPE: macOS refuses to set it on a socket whose client has already gone.
+  signal(SIGPIPE, SIG_IGN)
   unlink(path)
   let fd = socket(AF_UNIX, SOCK_STREAM, 0)
   var addr = sockaddr_un()
@@ -608,23 +648,7 @@ if let i = args.firstIndex(of: "--socket"), i + 1 < args.count {
     while true {
       let c = accept(fd, nil, nil)
       if c < 0 { continue }
-      Thread.detachNewThread {
-        let h = FileHandle(fileDescriptor: c, closeOnDealloc: true)
-        var buf = Data()
-        while true {
-          let chunk = h.availableData
-          if chunk.isEmpty { break }
-          buf.append(chunk)
-          while let nl = buf.firstIndex(of: 0x0A) {
-            let lineData = buf.subdata(in: buf.startIndex..<nl)
-            buf.removeSubrange(buf.startIndex...nl)
-            guard let line = String(data: lineData, encoding: .utf8), !line.isEmpty else { continue }
-            // requests from every connection run one at a time on the main queue, except OCR (offMain)
-            let out = offMain(line) ? respond(line) : DispatchQueue.main.sync { respond(line) }
-            h.write((out + "\n").data(using: .utf8)!)
-          }
-        }
-      }
+      Thread.detachNewThread { serve(c) }
     }
   }
 } else {
