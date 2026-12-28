@@ -39,19 +39,23 @@ if (reset.code !== 0) die(`clearing Calculator failed (exit ${reset.code}):\n${r
 
 fs.rmSync(out, { force: true });
 cli(['ls', 'Calculator'], { record: true });
-const display = (cli(['ls', 'Calculator']).reply?.state?.elements || []).find((e) => e.role !== 'button' && String(e.value ?? '').trim() === '0' && e.label);
+// Calculator wraps its display's value in invisible direction marks (U+200E), so compare values without them.
+const bare = (v) => String(v ?? '').replace(/\p{Cf}/gu, '').trim();
 cli(['do', 'click', JSON.stringify(click(ref.seven).input), '--app', 'Calculator', ...why], { record: true });
 cli(['batch', JSON.stringify([
   click(ref.times),
   click(ref.six),
-  { ...click(ref.equals), ...(display ? { until: { [`@${display.label}.value`]: '42' }, timeout_ms: 3000 } : {}) },
+  { ...click(ref.equals), until: { $contains: '42' }, timeout_ms: 3000 },
 ]), '--app', 'Calculator', ...why], { record: true });
 cli(['do', 'click', '{"element":"button[Launch]"}', '--app', 'Calculator', ...why], { record: true });
 
 // The session is the demo only if every step did what the demo shows.
 const lines = fs.readFileSync(out, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
 const exits = lines.slice(1).map((l) => l.exit);
-const shown = JSON.stringify(lines.at(-2)?.reply ?? {});
+const after = lines.at(-2)?.reply?.screen?.state?.elements ?? [];
 if (lines[0].source !== 'recorded' || exits.join() !== '0,0,0,2') die(`the session isn't the demo: exits ${exits.join()}`);
-if (!/"42"/.test(shown)) die('the batch did not leave 42 on Calculator\'s display');
+if (!after.some((e) => e.role !== 'button' && bare(e.value) === '42') && !/"42"/.test(bare(JSON.stringify(lines.at(-2)?.reply ?? {})))) {
+  const shown = after.filter((e) => e.role !== 'button' && e.value != null).map((e) => `${e.ref}=${JSON.stringify(e.value)}`);
+  die(`the batch did not leave 42 on Calculator's display. Its values: ${shown.join(', ') || 'none'}\n${JSON.stringify(lines.at(-2)?.reply ?? {}).slice(0, 4000)}`);
+}
 console.log(`wrote ${path.relative(process.cwd(), out)}: ${lines.length - 1} commands from the real Calculator`);

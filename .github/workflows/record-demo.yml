@@ -1,11 +1,14 @@
 name: Record the demo
 # Records demo/calculator.session.jsonl from the real Calculator on a GitHub macOS runner (a Mac nobody uses), then renders
 # the front-page GIF from it with demo/demo.tape. Both are artifacts: commit them by hand after looking at them. Run it from
-# the Actions tab, or push a branch named record-demo/<anything>.
+# the Actions tab; a push that changes the recorder, the tape or this workflow runs it too.
 on:
   workflow_dispatch:
   push:
-    branches: ['record-demo/**']
+    paths:
+      - scripts/record-demo-session.mjs
+      - demo/demo.tape
+      - .github/workflows/record-demo.yml
 permissions:
   contents: read
 jobs:
