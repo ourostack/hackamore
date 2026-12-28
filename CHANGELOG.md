@@ -3,7 +3,7 @@
 ## Unreleased
 
 - `help`, `help --json` and the MCP error shape say what exit 2 means here: refused or usage, nothing ran. It said only "usage", though a refusal (`app-protected`, `input-invalid`...) exits 2 too.
-- `hackamore demo [<session>]` replays a recorded session (each command, its reply, its exit code and its time) with no engine, no gate and no Accessibility grant. On a terminal it plays at the recorded pace; piped or with `--json` it prints one JSON line per command, each saying where the session came from. The session it ships with (`demo/calculator.session.jsonl`) was made with a fake Calculator, and says so; one recorded from a real Calculator replaces it.
+- `hackamore demo [<session>]` replays a recorded session (each command, its reply, its exit code and its time) with no engine, no gate and no Accessibility grant. On a terminal it plays at the recorded pace; piped or with `--json` it prints one JSON line per command, each saying where the session came from. The session it ships with (`demo/calculator.session.jsonl`) was recorded from the real Calculator on a GitHub macOS runner, and the README shows it as a GIF.
 - `ls`, `do`, `batch` and `journey` take `--record-session <file>`, which adds the command and its reply to a session file for `demo`. A session keeps the app's window, not the rest of the Mac: other apps, menu-bar apps' windows, system alerts and Keychain item names are left out.
 - `ls`, `do`, `batch` and `journey` take `--tty`, which shows the reply as a tree a person reads instead of JSON.
 - `agent install` takes the manifest and the archive from one release. Just after a release it could mix two and refuse the update as `bad-download`.

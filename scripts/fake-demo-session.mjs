@@ -1,20 +1,23 @@
 #!/usr/bin/env node
-// Writes demo/calculator.session.jsonl through the CLI's own --record-session path, with a made-up Calculator behind a
-// fake transport: nothing on this Mac is read or driven. A session recorded from a real Calculator replaces it.
-//   node scripts/fake-demo-session.mjs [out-file]
+// Writes a session through the CLI's own --record-session path, with a made-up Calculator behind a fake transport:
+// nothing on this Mac is read or driven. The session that ships is recorded from the real Calculator
+// (scripts/record-demo-session.mjs), so this one goes only where you say.
+//   node scripts/fake-demo-session.mjs <out-file>
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 
-const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 process.env.HACKAMORE_CACHE = fs.mkdtempSync(path.join(os.tmpdir(), 'hackamore-fake-demo-'));
 await import('../src/ts-hook.mjs');
 const A = await import('../src/ax.mjs');
 const { main } = await import('../src/cli.mjs');
 const { FAKE_NOTE } = await import('../src/demo.mjs');
 
-const out = path.resolve(process.argv[2] || path.join(ROOT, 'demo', 'calculator.session.jsonl'));
+if (!process.argv[2]) {
+  console.error('usage: node scripts/fake-demo-session.mjs <out-file> (the session that ships is recorded from the real Calculator)');
+  process.exit(2);
+}
+const out = path.resolve(process.argv[2]);
 const APP = { name: 'Calculator', bundle: 'com.apple.calculator', pid: 501 };
 const WIN = { title: 'Calculator', frame: [600, 300, 232, 390] };
 

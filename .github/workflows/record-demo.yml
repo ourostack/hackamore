@@ -1,0 +1,72 @@
+name: Record the demo
+# Records demo/calculator.session.jsonl from the real Calculator on a GitHub macOS runner (a Mac nobody uses), then renders
+# the front-page GIF from it with demo/demo.tape. Both are artifacts: commit them by hand after looking at them. Run it from
+# the Actions tab; a push that changes the recorder, the tape or this workflow runs it too.
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - scripts/record-demo-session.mjs
+      - demo/demo.tape
+      - .github/workflows/record-demo.yml
+permissions:
+  contents: read
+jobs:
+  record:
+    name: record a real Calculator session
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "22.18"
+      # The runner has SIP off, so its TCC database can grant Accessibility the way a person would in System Settings:
+      # to the engine, and to the node and shell that start it.
+      - name: grant Accessibility on the runner
+        run: |
+          echo "HACKAMORE_CACHE=$RUNNER_TEMP/hackamore" >> "$GITHUB_ENV"
+          export HACKAMORE_CACHE="$RUNNER_TEMP/hackamore"
+          engine=$(node --input-type=module -e "await import('./src/ts-hook.mjs'); const A = await import('./src/ax.mjs'); console.log(await A.engineBin())")
+          now=$(date +%s)
+          for db in "/Library/Application Support/com.apple.TCC/TCC.db" "$HOME/Library/Application Support/com.apple.TCC/TCC.db"; do
+            [ -f "$db" ] || continue
+            for client in "$engine" "$(realpath "$(command -v node)")" /bin/bash /bin/sh /bin/zsh; do
+              sudo sqlite3 "$db" "INSERT OR REPLACE INTO access (service, client, client_type, auth_value, auth_reason, auth_version, flags, last_modified) VALUES ('kTCCServiceAccessibility', '$client', 1, 2, 4, 1, 0, $now);"
+            done
+          done
+          node bin/hackamore.mjs doctor --json
+      - name: open Calculator and wait for the gate
+        run: |
+          open -a Calculator
+          sleep 3
+          node bin/hackamore.mjs gate wait --max-min 5
+      - run: node scripts/record-demo-session.mjs
+      - run: node bin/hackamore.mjs demo --json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: calculator-session
+          path: demo/calculator.session.jsonl
+          if-no-files-found: error
+  gif:
+    name: render the demo GIF from it
+    needs: record
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "22.18"
+      - uses: actions/download-artifact@v4
+        with:
+          name: calculator-session
+          path: demo
+      - uses: charmbracelet/vhs-action@v2
+        with:
+          path: demo/demo.tape
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hackamore-demo
+          path: demo/hackamore-demo.gif
+          if-no-files-found: error
