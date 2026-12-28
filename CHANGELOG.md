@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `help`, `help --json` and the MCP error shape say what exit 2 means here: refused or usage, nothing ran. It said only "usage", though a refusal (`app-protected`, `input-invalid`...) exits 2 too.
 - `agent install` takes the manifest and the archive from one release. Just after a release it could mix two and refuse the update as `bad-download`.
 - `agent install --when-idle` updates an installed agent while no session is using it, for a schedule. Every install now keeps the socket the agent already uses, and puts the old build back if the new one doesn't answer. `agent status` says when a newer release is published (`published`, `update`).
 - The agent no longer grows with every request on an open connection, or ends when a client leaves before its reply.

@@ -4,6 +4,7 @@
 import { readFileSync } from 'node:fs';
 import { defineCli, defineCommand } from '../lib/ouro-ui/registry/ouro/ax/ax-command.ts';
 import { outcome } from '../lib/ouro-ui/registry/ouro/ax/outcome.ts';
+import { BASE_EXIT_CODES, defineExitCodes } from '../lib/ouro-ui/registry/ouro/ax/exit-codes.ts';
 
 const declared = JSON.parse(readFileSync(new URL('../actions/generated/commands.json', import.meta.url), 'utf8')).commands;
 
@@ -21,12 +22,21 @@ const doOrRead = [
   { means: 'read an app first', use: 'ls [app]' },
 ];
 
+// Reins exits 2 when nothing ran: a bad command line or a refusal before anything moved (app-protected, input-invalid...).
+// The kit lets a tool reword a base code's meaning, never its name, so 2 stays `usage` and says both.
+const EXITS = defineExitCodes([
+  BASE_EXIT_CODES[0],
+  BASE_EXIT_CODES[1],
+  { code: 2, name: 'usage', short: 'refused or usage', meaning: 'refused or usage: a refusal or a missing or wrong argument; nothing ran, and the reply says which' },
+]);
+
 const commands = declared.map((d) => defineCommand({ name: d.name, summary: d.summary, effect: d.effect, readOnly: d.readOnly, args: d.args ?? [], flags: d.flags ?? {}, output: d.output, ...(PROTOCOL.includes(d.name) ? { protocol: true } : {}) }));
 
 export const cli = defineCli({
   name: 'hackamore',
   about: ['hackamore: drive any Mac app like an API through its accessibility tree.'],
   globalFlags: GLOBAL_FLAGS,
+  exits: EXITS,
   ambiguous: { edit: doOrRead, delete: doOrRead, remove: doOrRead },
   commands,
 });

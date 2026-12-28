@@ -82,6 +82,8 @@ test('cli: help lists every command and the exit codes, and help --json is the s
   for (const c of help.commands) assert.match(text, new RegExp(`^ {2}${c.name}\\b`, 'm'));
   assert.deepEqual(help.commands.map((c) => c.name).sort(), ['agent', 'batch', 'do', 'doctor', 'gate', 'journey', 'ls', 'wire']);
   assert.deepEqual(help.exitCodes.map((e) => e.code), [0, 1, 2]);
+  assert.match(help.exitCodes[2].meaning, /^refused or usage: .*nothing ran/);
+  assert.match(text, /2 refused or usage\./);
 });
 
 test('cli: an unknown command is exit 2 with the fix, and bad JSON input is refused before anything runs', () => {
