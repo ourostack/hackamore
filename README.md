@@ -47,7 +47,7 @@ hackamore batch '[{"action":"click","input":{"element":"button[7]"}},
 - **Three ways to say no:** `action-unavailable`, `input-invalid` and `action-failed`, plus `person-active`, `app-protected`, `screen-locked` and `permission-missing`. Each refusal names the thing, the problem and the fix. Exit codes: 0 ok, 1 failed, 2 refused or a bad command line.
 - **`batch` runs many steps in one call.** Each step may carry an `until` that is checked next to the screen, so a form fill is one round trip. `--diff` returns only what changed against the screen you last read.
 - **`--record <file>` and `journey`.** Record steps while you work, replay them as one batch.
-- **`--record-session <file>` and `demo`.** Keep each command, its reply, its exit code and its time as one JSON line, and play the session back anywhere with `hackamore demo <file>`: no engine, no gate, no grant. A session keeps the app's window, not the rest of the Mac (other apps, menu-bar apps' windows, system alerts and Keychain item names are left out). `--tty` shows a reply as a tree a person reads.
+- **`--record-session <file>` and `demo`.** Keep each command, its reply, its exit code and its time as one JSON line, and play the session back anywhere with `hackamore demo <file>`: no engine, no gate, no grant. A session keeps the app's window, not the rest of the Mac (other apps, menu-bar apps' windows, system alerts and Keychain item names are left out), so it takes no `--diff`. `--tty` shows a reply as a tree a person reads.
 
 `hackamore help` lists every command with an example, and `hackamore help --json` is the same table for a program.
 

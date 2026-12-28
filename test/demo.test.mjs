@@ -41,6 +41,8 @@ test('--record-session keeps each command, its reply and exit code, and only the
   const text = fs.readFileSync(f, 'utf8');
   for (const leak of ['Mail', 'Menu Thing', 'a banner', 'bank-login']) assert.equal(text.includes(leak), false, `${leak} is outside the window`);
   assert.equal(entries[0].reply.state.elements.length, 3, 'the window is all there');
+  assert.equal(await run(['ls', 'Calculator', '--diff']), 2, 'a diff is not a window, so it is refused before anything runs');
+  assert.equal(D.readSession(f).entries.length, 2);
 });
 
 test('demo plays a session with no engine: one JSON line per command when piped, and a bad file is refused with the fix', () => {
@@ -77,5 +79,6 @@ test('--tty: the screen is a tree nested by frame, and a replay shows only what 
   const after = { ...v, state: { ...v.state, elements: [{ ...v.state.elements[0], value: '7' }, ...v.state.elements.slice(1)] } };
   const text = D.replyText({ ok: true, action: 'click', on: 'button[7]', screen: after, e2e_ms: 9 }, { prev: v });
   assert.equal(text, ['✓ click button[7]', '  #0 statictext[Edit field]  = "7"', '  9 ms'].join('\n'));
+  assert.match(D.replyText({ ok: false, refused: 'input-invalid', message: "the input isn't JSON" }), /^✗ input-invalid: the input isn't JSON/);
   assert.match(D.replyText({ ok: false, error: { code: 'input-invalid', problem: 'nope', fix: 'use button[7]' } }), /✗ input-invalid: nope\n {2}fix: use button\[7\]/);
 });

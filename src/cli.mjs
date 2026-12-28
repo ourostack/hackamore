@@ -86,6 +86,7 @@ export async function main(argv, { print: out = (o) => console.log(JSON.stringif
     }
   }
   try {
+    if (input['record-session'] && input.diff) throw new Error("usage: --record-session keeps the whole window, so it can't be used with --diff. Fix: drop --diff");
     if (DRIVE.includes(name) && (input.tty || input['record-session'])) {
       const inner = print;
       const p = paint(terminalStyle(process.stdout, process.env));
