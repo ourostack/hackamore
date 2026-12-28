@@ -6,7 +6,7 @@
 import OuroReins
 
 extension LsInput: ReinsInput {
-    public static var reinsSchema: ReinsSchema { .object(properties: ["app": .string, "layer": .oneOf(["auto", "ax", "pixels"]), "noMenus": .boolean, "diff": .boolean], required: []) }
+    public static var reinsSchema: ReinsSchema { .object(properties: ["app": .string, "layer": .oneOf(["auto", "ax", "pixels"]), "noMenus": .boolean, "diff": .boolean, "recordSession": .string, "tty": .boolean], required: []) }
 }
 
 extension GateCheckInput: ReinsInput {
@@ -17,16 +17,20 @@ extension DoctorInput: ReinsInput {
     public static var reinsSchema: ReinsSchema { .object(properties: [:], required: []) }
 }
 
+extension DemoInput: ReinsInput {
+    public static var reinsSchema: ReinsSchema { .object(properties: ["session": .string], required: []) }
+}
+
 extension DoInput: ReinsInput {
-    public static var reinsSchema: ReinsSchema { .object(properties: ["action": .string, "inputJson": .string, "app": .string, "idle": .number, "record": .string, "diff": .boolean], required: ["action"]) }
+    public static var reinsSchema: ReinsSchema { .object(properties: ["action": .string, "inputJson": .string, "app": .string, "idle": .number, "record": .string, "diff": .boolean, "recordSession": .string, "tty": .boolean], required: ["action"]) }
 }
 
 extension BatchInput: ReinsInput {
-    public static var reinsSchema: ReinsSchema { .object(properties: ["steps": .string, "app": .string, "idle": .number, "record": .string, "diff": .boolean], required: ["steps"]) }
+    public static var reinsSchema: ReinsSchema { .object(properties: ["steps": .string, "app": .string, "idle": .number, "record": .string, "diff": .boolean, "recordSession": .string, "tty": .boolean], required: ["steps"]) }
 }
 
 extension JourneyInput: ReinsInput {
-    public static var reinsSchema: ReinsSchema { .object(properties: ["file": .string], required: ["file"]) }
+    public static var reinsSchema: ReinsSchema { .object(properties: ["file": .string, "recordSession": .string, "tty": .boolean], required: ["file"]) }
 }
 
 extension AgentInput: ReinsInput {
@@ -51,6 +55,11 @@ extension ReinsAction {
     /// Check this Mac: See what this Mac has for hackamore: the agent, the grant, the gate, the config and the next step if something is missing.
     public static func doctor() -> ReinsAction {
         ReinsAction("doctor", "Check this Mac", input: DoctorInput.self) { input in _ = try await DoctorAction.run(input) }
+    }
+
+    /// Watch a recorded session: Replay a recorded session: each command, its reply and its timing, with no Accessibility grant. Nothing on this Mac is read or driven.
+    public static func demo() -> ReinsAction {
+        ReinsAction("demo", "Watch a recorded session", input: DemoInput.self) { input in _ = try await DemoAction.run(input) }
     }
 
     /// Run one action on an app: Run one action (click, set_value, type_text, press_key, menu, scroll, perform, open_app, activate) on an app and get the screen after it.

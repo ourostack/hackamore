@@ -6,6 +6,7 @@
 - [README](README.md): what it does, the rules it won't break, what's verified
 - `hackamore help --json`: every command, flag and exit code, as data
 - `hackamore doctor`: what this Mac has and the next step
+- `hackamore demo`: a recorded session played back with no grant (piped: one JSON line per command); `--record-session <file>` on ls, do, batch and journey records one
 
 ## For agents driving a Mac
 - `hackamore ls [app]` reads the screen and lists the actions available now, each with the exact values it accepts. Then `hackamore do <action> '<json>'`, or `hackamore batch '<json array>'` with an `until` per step to wait for a result in the same call.

@@ -17,6 +17,7 @@
     "src",
     "lib",
     "actions",
+    "demo/*.jsonl",
     "swift",
     "llms.txt",
     "README.md",

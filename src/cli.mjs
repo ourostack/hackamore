@@ -10,6 +10,8 @@ import { parse } from '../lib/ouro-ui/registry/ouro/ax/ax-command.ts';
 import { runCli } from '../lib/ouro-ui/registry/ouro/ax/cli.ts';
 import { isAxError } from '../lib/ouro-ui/registry/ouro/ax/problem.ts';
 import { outcome, outcomeText } from '../lib/ouro-ui/registry/ouro/ax/outcome.ts';
+import { paint, terminalStyle } from '../lib/ouro-ui/registry/ouro/ax/terminal.ts';
+import { DEFAULT_SESSION, playSession, recordSession, replyText } from './demo.mjs';
 
 async function doctor() {
   const AG = await import('./agent.mjs');
@@ -44,9 +46,23 @@ export async function readStdin() {
 
 const kitIo = () => ({ stdout: process.stdout, stderr: process.stderr });
 
-export async function main(argv, { print: out = (o) => console.log(JSON.stringify(o, null, process.stdout.isTTY ? 2 : undefined)), stdin = readStdin } = {}) {
+const problemLine = (o) => { if (!o || o.ok !== false) return null; const e = o.error; return e?.message || (e?.problem && `${e.problem}. Fix: ${e.fix}`) || o.message || null; };
+const DRIVE = ['ls', 'do', 'batch', 'journey'];
+
+// The command line as a session keeps it: everything but the --record-session flag that asked for the recording.
+export function sessionArgv(args) {
+  const out = [];
+  for (let k = 0; k < args.length; k++) {
+    if (args[k] === '--record-session') { k++; continue; }
+    if (args[k].startsWith('--record-session=')) continue;
+    out.push(args[k]);
+  }
+  return out;
+}
+
+export async function main(argv, { print: out = (o) => console.log(JSON.stringify(o, null, process.stdout.isTTY ? 2 : undefined)), stdin = readStdin, transport = undefined } = {}) {
   // A refused or failed reply also names its problem and fix on stderr, where a caller that watches the error stream looks.
-  const print = (o) => { out(o); if (o && o.ok === false) { const e = o.error; const m = e?.message || (e?.problem && `${e.problem}. Fix: ${e.fix}`) || o.message; if (m) console.error(`hackamore: ${m}`); } };
+  let print = (o) => { out(o); const m = problemLine(o); if (m) console.error(`hackamore: ${m}`); };
   if (argv[0] === '--version' || argv[0] === 'version') { console.log(JSON.parse(fs.readFileSync(fileURLToPath(new URL('../package.json', import.meta.url)), 'utf8')).version); return 0; }
   const args = argv.length ? argv : ['help'];
   let parsed;
@@ -62,13 +78,27 @@ export async function main(argv, { print: out = (o) => console.log(JSON.stringif
   const { input } = parsed;
   const name = parsed.command.name;
   if (input['dry-run'] === true) return plan(name, args, print);
-  try {
-    if (name === 'ls' || name === 'do' || name === 'batch') return await A.cmdUiReins(name, input, { print });
-    if (name === 'journey') {
-      let steps;
-      try { steps = JSON.parse(fs.readFileSync(input.file, 'utf8')); } catch (e) { print({ ok: false, error: { code: 'input-invalid', exit: 2, thing: 'journey', problem: `${input.file} isn't a journey file (a JSON array of steps): ${e.message}`, fix: 'record one with: hackamore do <action> \'<json>\' --record <file>' } }); return 2; }
-      return await A.cmdUiReins('batch', { ...input, steps: JSON.stringify(steps) }, { print });
+  if (name === 'demo') {
+    const file = input.session || DEFAULT_SESSION;
+    try { return await playSession(file, { json: parsed.json }); } catch (e) {
+      print({ ok: false, error: { code: 'input-invalid', exit: 2, thing: 'demo', problem: `${e.message}`, fix: `play the one that ships with: hackamore demo, or record one with: hackamore ls <app> --record-session <file>` } });
+      return 2;
     }
+  }
+  try {
+    if (DRIVE.includes(name) && (input.tty || input['record-session'])) {
+      const inner = print;
+      const p = paint(terminalStyle(process.stdout, process.env));
+      let last = null;
+      print = (o) => { last = o; if (input.tty) { console.log(replyText(o, { p })); const m = problemLine(o); if (m) console.error(`hackamore: ${m}`); } else inner(o); };
+      const t0 = Date.now();
+      const code = await drive(name, input, print, transport);
+      if (input['record-session'] && last) {
+        try { recordSession(input['record-session'], { argv: sessionArgv(args), reply: last, exit: code, ms: Date.now() - t0, stderr: problemLine(last) }); } catch (e) { console.error(`hackamore: the session couldn't be written to ${input['record-session']}: ${e.message}. Fix: name a file in a folder you can write to`); return code || 1; }
+      }
+      return code;
+    }
+    if (DRIVE.includes(name)) return await drive(name, input, print, transport);
     if (name === 'wire') {
       const line = (await stdin()).split('\n').find((l) => l.trim());
       let a;
@@ -99,6 +129,13 @@ export async function main(argv, { print: out = (o) => console.log(JSON.stringif
     console.error(usage ? `hackamore: ${e.message.replace(/^usage:\s*/, '')}` : `hackamore: ${e.message}`);
     return usage ? 2 : 1;
   }
+}
+
+async function drive(name, input, print, transport) {
+  if (name !== 'journey') return A.cmdUiReins(name, input, { print, transport });
+  let steps;
+  try { steps = JSON.parse(fs.readFileSync(input.file, 'utf8')); } catch (e) { print({ ok: false, error: { code: 'input-invalid', exit: 2, thing: 'journey', problem: `${input.file} isn't a journey file (a JSON array of steps): ${e.message}`, fix: 'record one with: hackamore do <action> \'<json>\' --record <file>' } }); return 2; }
+  return A.cmdUiReins('batch', { ...input, steps: JSON.stringify(steps) }, { print, transport });
 }
 
 function plan(name, args, print) {

@@ -80,7 +80,7 @@ test('cli: help lists every command and the exit codes, and help --json is the s
   const text = run(['help']).stdout;
   const help = JSON.parse(run(['help', '--json']).stdout);
   for (const c of help.commands) assert.match(text, new RegExp(`^ {2}${c.name}\\b`, 'm'));
-  assert.deepEqual(help.commands.map((c) => c.name).sort(), ['agent', 'batch', 'do', 'doctor', 'gate', 'journey', 'ls', 'wire']);
+  assert.deepEqual(help.commands.map((c) => c.name).sort(), ['agent', 'batch', 'demo', 'do', 'doctor', 'gate', 'journey', 'ls', 'wire']);
   assert.deepEqual(help.exitCodes.map((e) => e.code), [0, 1, 2]);
   assert.match(help.exitCodes[2].meaning, /^refused or usage: .*nothing ran/);
   assert.match(text, /2 refused or usage\./);
