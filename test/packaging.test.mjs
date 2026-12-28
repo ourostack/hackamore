@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -23,4 +23,12 @@ test('the packed tarball installs and its CLI entry imports', () => {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+// A clone runs the kit's .ts natively, so it must not register a load hook (hackamore#1091).
+test('a clone registers no module hook', () => {
+  const spy = "import m from 'node:module'; m.registerHooks = () => { process.stderr.write('HOOKED'); }; m.syncBuiltinESMExports();";
+  const res = spawnSync('node', ['--import', `data:text/javascript,${encodeURIComponent(spy)}`, path.join(root, 'bin/hackamore.mjs'), '--help'], { cwd: root, encoding: 'utf8' });
+  assert.equal(res.status, 0, res.stderr);
+  assert.ok(!res.stderr.includes('HOOKED'));
 });
