@@ -13,8 +13,6 @@ jobs:
     name: record a real Calculator session
     runs-on: macos-15
     timeout-minutes: 15
-    env:
-      HACKAMORE_CACHE: ${{ runner.temp }}/hackamore
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
@@ -24,6 +22,8 @@ jobs:
       # to the engine, and to the node and shell that start it.
       - name: grant Accessibility on the runner
         run: |
+          echo "HACKAMORE_CACHE=$RUNNER_TEMP/hackamore" >> "$GITHUB_ENV"
+          export HACKAMORE_CACHE="$RUNNER_TEMP/hackamore"
           engine=$(node --input-type=module -e "await import('./src/ts-hook.mjs'); const A = await import('./src/ax.mjs'); console.log(await A.engineBin())")
           now=$(date +%s)
           for db in "/Library/Application Support/com.apple.TCC/TCC.db" "$HOME/Library/Application Support/com.apple.TCC/TCC.db"; do
