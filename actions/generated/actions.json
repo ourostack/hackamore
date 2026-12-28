@@ -40,6 +40,18 @@
           "description": "Show only what changed since the last read.",
           "optional": true,
           "kind": "boolean"
+        },
+        "recordSession": {
+          "label": "Record session to",
+          "description": "Add this command and its reply to a session file that hackamore demo replays. Keeps the app's window, not the rest of the Mac.",
+          "optional": true,
+          "kind": "string"
+        },
+        "tty": {
+          "label": "Tree",
+          "description": "Show the reply as a tree a person reads, not JSON.",
+          "optional": true,
+          "kind": "boolean"
         }
       },
       "output": {
@@ -122,6 +134,30 @@
       "cli": "doctor"
     },
     {
+      "id": "demo",
+      "consent": "read",
+      "label": "Watch a recorded session",
+      "description": "Replay a recorded session: each command, its reply and its timing, with no Accessibility grant. Nothing on this Mac is read or driven.",
+      "agent": "Replay a recorded session of hackamore commands and their replies, to see what hackamore does before anything is granted. Read-only; reads nothing on this Mac.",
+      "input": {
+        "session": {
+          "label": "Session",
+          "description": "A session file made with --record-session. Defaults to the one that ships with hackamore.",
+          "optional": true,
+          "arg": true,
+          "kind": "string"
+        }
+      },
+      "output": {
+        "steps": {
+          "label": "Steps",
+          "description": "One JSON line per command when piped or with --json: the command, its exit code, its time and its reply.",
+          "kind": "string"
+        }
+      },
+      "cli": "demo"
+    },
+    {
       "id": "do",
       "consent": "write",
       "reaches": "others",
@@ -165,6 +201,18 @@
         "diff": {
           "label": "Diff",
           "description": "Show only what changed after the action.",
+          "optional": true,
+          "kind": "boolean"
+        },
+        "recordSession": {
+          "label": "Record session to",
+          "description": "Add this command and its reply to a session file that hackamore demo replays. Keeps the app's window, not the rest of the Mac.",
+          "optional": true,
+          "kind": "string"
+        },
+        "tty": {
+          "label": "Tree",
+          "description": "Show the reply as a tree a person reads, not JSON.",
           "optional": true,
           "kind": "boolean"
         }
@@ -217,6 +265,18 @@
           "description": "Show only what changed after the last step.",
           "optional": true,
           "kind": "boolean"
+        },
+        "recordSession": {
+          "label": "Record session to",
+          "description": "Add this command and its reply to a session file that hackamore demo replays. Keeps the app's window, not the rest of the Mac.",
+          "optional": true,
+          "kind": "string"
+        },
+        "tty": {
+          "label": "Tree",
+          "description": "Show the reply as a tree a person reads, not JSON.",
+          "optional": true,
+          "kind": "boolean"
         }
       },
       "output": {
@@ -241,6 +301,18 @@
           "description": "A JSON file of recorded steps.",
           "arg": true,
           "kind": "string"
+        },
+        "recordSession": {
+          "label": "Record session to",
+          "description": "Add this command and its reply to a session file that hackamore demo replays. Keeps the app's window, not the rest of the Mac.",
+          "optional": true,
+          "kind": "string"
+        },
+        "tty": {
+          "label": "Tree",
+          "description": "Show the reply as a tree a person reads, not JSON.",
+          "optional": true,
+          "kind": "boolean"
         }
       },
       "output": {

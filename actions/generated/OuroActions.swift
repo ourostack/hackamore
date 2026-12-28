@@ -82,6 +82,7 @@ public enum OuroActions {
         "ls": .read,
         "gate_check": .read,
         "doctor": .read,
+        "demo": .read,
         "do": .write,
         "batch": .write,
         "journey": .write,
@@ -122,11 +123,15 @@ public struct LsInput: Codable, Sendable, Hashable {
     public var layer: LsLayerValue?
     public var noMenus: Bool?
     public var diff: Bool?
-    public init(app: String? = nil, layer: LsLayerValue? = nil, noMenus: Bool? = nil, diff: Bool? = nil) {
+    public var recordSession: String?
+    public var tty: Bool?
+    public init(app: String? = nil, layer: LsLayerValue? = nil, noMenus: Bool? = nil, diff: Bool? = nil, recordSession: String? = nil, tty: Bool? = nil) {
         self.app = app
         self.layer = layer
         self.noMenus = noMenus
         self.diff = diff
+        self.recordSession = recordSession
+        self.tty = tty
     }
 }
 
@@ -187,6 +192,10 @@ public struct LsIntent: AppIntent {
     public var noMenus: Bool?
     @Parameter(title: "Diff", description: "Show only what changed since the last read.")
     public var diff: Bool?
+    @Parameter(title: "Record session to", description: "Add this command and its reply to a session file that hackamore demo replays. Keeps the app's window, not the rest of the Mac.")
+    public var recordSession: String?
+    @Parameter(title: "Tree", description: "Show the reply as a tree a person reads, not JSON.")
+    public var tty: Bool?
 
     public init() {}
 
@@ -196,10 +205,12 @@ public struct LsIntent: AppIntent {
         self.layer = input.layer
         self.noMenus = input.noMenus
         self.diff = input.diff
+        self.recordSession = input.recordSession
+        self.tty = input.tty
     }
 
     public var input: LsInput {
-        LsInput(app: app, layer: layer, noMenus: noMenus, diff: diff)
+        LsInput(app: app, layer: layer, noMenus: noMenus, diff: diff, recordSession: recordSession, tty: tty)
     }
 
     @MainActor
@@ -511,6 +522,125 @@ extension DoctorButton where Label == Text {
     }
 }
 
+// MARK: demo (read)
+
+public struct DemoInput: Codable, Sendable, Hashable {
+    public var session: String?
+    public init(session: String? = nil) {
+        self.session = session
+    }
+}
+
+public struct DemoOutput: Codable, Sendable, Hashable {
+    public var steps: String
+    public init(steps: String) {
+        self.steps = steps
+    }
+}
+
+/// Watch a recorded session: Replay a recorded session: each command, its reply and its timing, with no Accessibility grant. Nothing on this Mac is read or driven.
+@MainActor
+public enum DemoAction {
+    public static let id = "demo"
+    /// The app's handler; every door calls it, with the input alone.
+    public static var perform: (@MainActor @Sendable (DemoInput) async throws -> DemoOutput)?
+    /// Called with the error when the person's press fails, since a button has nowhere to show it.
+    public static var failed: (@MainActor @Sendable (any Error) -> Void)?
+    /// What Siri and Shortcuts say when the App Intent finishes or fails: the result in words, or an error turned into
+    /// words (rethrow to let the system show it). Unset, the intent says "Done." and a failure throws.
+    public static var dialog: (@MainActor @Sendable (DemoInput, Result<DemoOutput, any Error>) async throws -> IntentDialog)?
+
+    /// The person's door: their press, by any origin. It runs the handler with the input alone, so a pointer, the
+    /// keyboard and assistive technology make the same call; only the origin OuroActions.called hears differs.
+    public static func press(_ input: DemoInput, origin: OuroPressOrigin) async throws -> DemoOutput {
+        try await run(input, door: .person(origin))
+    }
+
+    /// Runs the handler for a call through `door`, then tells OuroActions.called the call and the handler's error.
+    public static func run(_ input: DemoInput, door: OuroActionDoor) async throws -> DemoOutput {
+        let call = OuroActionCall(action: id, door: door)
+        do {
+            let output = try await run(input)
+            OuroActions.called?(call, nil)
+            return output
+        } catch {
+            OuroActions.called?(call, error)
+            throw error
+        }
+    }
+
+    /// The handler alone, with no door and no record: what Reins, the test door, calls.
+    public static func run(_ input: DemoInput) async throws -> DemoOutput {
+        guard let perform else { throw OuroActionNotBound(action: id) }
+        return try await perform(input)
+    }
+}
+
+public struct DemoIntent: AppIntent {
+    public static let title: LocalizedStringResource = "Watch a recorded session"
+    public static let description = IntentDescription("Replay a recorded session: each command, its reply and its timing, with no Accessibility grant. Nothing on this Mac is read or driven.")
+
+    @Parameter(title: "Session", description: "A session file made with --record-session. Defaults to the one that ships with hackamore.")
+    public var session: String?
+
+    public init() {}
+
+    public init(_ input: DemoInput) {
+        self.init()
+        self.session = input.session
+    }
+
+    public var input: DemoInput {
+        DemoInput(session: session)
+    }
+
+    @MainActor
+    public func perform() async throws -> some IntentResult & ProvidesDialog {
+        let input = self.input
+        let result: Result<DemoOutput, any Error>
+        do { result = .success(try await DemoAction.run(input, door: .agent)) } catch { result = .failure(error) }
+        if let dialog = DemoAction.dialog { return .result(dialog: try await dialog(input, result)) }
+        _ = try result.get()
+        return .result(dialog: "Done.")
+    }
+}
+
+/// The control for demo: the person's door. A pointer, the keyboard and assistive technology each press it,
+/// and every press calls DemoAction.press with the same input. Siri and Shortcuts run DemoIntent.
+@available(iOS 17.0, macOS 14.0, watchOS 10.0, tvOS 17.0, *)
+public struct DemoButton<Label: View>: View {
+    public let input: DemoInput
+    let label: Label
+
+    public init(_ input: DemoInput, @ViewBuilder label: () -> Label) {
+        self.input = input
+        self.label = label()
+    }
+
+    public var body: some View {
+        Button {
+            let origin = OuroPressOrigin.ofButtonAction()
+            Task { await press(origin) }
+        } label: {
+            label
+        }
+        .accessibilityAction { Task { await press(.assistiveTechnology) } }
+        .accessibilityHint(Text(verbatim: "Replay a recorded session: each command, its reply and its timing, with no Accessibility grant. Nothing on this Mac is read or driven."))
+    }
+
+    /// One press, from any origin, with this button's input. A failure goes to DemoAction.failed.
+    public func press(_ origin: OuroPressOrigin) async {
+        do { _ = try await DemoAction.press(input, origin: origin) } catch { DemoAction.failed?(error) }
+    }
+}
+
+@available(iOS 17.0, macOS 14.0, watchOS 10.0, tvOS 17.0, *)
+extension DemoButton where Label == Text {
+    public init(_ input: DemoInput) {
+        self.init(input) { Text(verbatim: "Watch a recorded session") }
+    }
+}
+
 // MARK: do (write)
 
 public struct DoInput: Codable, Sendable, Hashable {
@@ -520,13 +650,17 @@ public struct DoInput: Codable, Sendable, Hashable {
     public var idle: Double?
     public var record: String?
     public var diff: Bool?
-    public init(action: String, inputJson: String? = nil, app: String? = nil, idle: Double? = nil, record: String? = nil, diff: Bool? = nil) {
+    public var recordSession: String?
+    public var tty: Bool?
+    public init(action: String, inputJson: String? = nil, app: String? = nil, idle: Double? = nil, record: String? = nil, diff: Bool? = nil, recordSession: String? = nil, tty: Bool? = nil) {
         self.action = action
         self.inputJson = inputJson
         self.app = app
         self.idle = idle
         self.record = record
         self.diff = diff
+        self.recordSession = recordSession
+        self.tty = tty
     }
 }
 
@@ -591,6 +725,10 @@ public struct DoIntent: AppIntent {
     public var record: String?
     @Parameter(title: "Diff", description: "Show only what changed after the action.")
     public var diff: Bool?
+    @Parameter(title: "Record session to", description: "Add this command and its reply to a session file that hackamore demo replays. Keeps the app's window, not the rest of the Mac.")
+    public var recordSession: String?
+    @Parameter(title: "Tree", description: "Show the reply as a tree a person reads, not JSON.")
+    public var tty: Bool?
 
     public init() {}
 
@@ -602,10 +740,12 @@ public struct DoIntent: AppIntent {
         self.idle = input.idle
         self.record = input.record
         self.diff = input.diff
+        self.recordSession = input.recordSession
+        self.tty = input.tty
     }
 
     public var input: DoInput {
-        DoInput(action: action, inputJson: inputJson, app: app, idle: idle, record: record, diff: diff)
+        DoInput(action: action, inputJson: inputJson, app: app, idle: idle, record: record, diff: diff, recordSession: recordSession, tty: tty)
     }
 
     @MainActor
@@ -663,12 +803,16 @@ public struct BatchInput: Codable, Sendable, Hashable {
     public var idle: Double?
     public var record: String?
     public var diff: Bool?
-    public init(steps: String, app: String? = nil, idle: Double? = nil, record: String? = nil, diff: Bool? = nil) {
+    public var recordSession: String?
+    public var tty: Bool?
+    public init(steps: String, app: String? = nil, idle: Double? = nil, record: String? = nil, diff: Bool? = nil, recordSession: String? = nil, tty: Bool? = nil) {
         self.steps = steps
         self.app = app
         self.idle = idle
         self.record = record
         self.diff = diff
+        self.recordSession = recordSession
+        self.tty = tty
     }
 }
 
@@ -731,6 +875,10 @@ public struct BatchIntent: AppIntent {
     public var record: String?
     @Parameter(title: "Diff", description: "Show only what changed after the last step.")
     public var diff: Bool?
+    @Parameter(title: "Record session to", description: "Add this command and its reply to a session file that hackamore demo replays. Keeps the app's window, not the rest of the Mac.")
+    public var recordSession: String?
+    @Parameter(title: "Tree", description: "Show the reply as a tree a person reads, not JSON.")
+    public var tty: Bool?
 
     public init() {}
 
@@ -741,10 +889,12 @@ public struct BatchIntent: AppIntent {
         self.idle = input.idle
         self.record = input.record
         self.diff = input.diff
+        self.recordSession = input.recordSession
+        self.tty = input.tty
     }
 
     public var input: BatchInput {
-        BatchInput(steps: steps, app: app, idle: idle, record: record, diff: diff)
+        BatchInput(steps: steps, app: app, idle: idle, record: record, diff: diff, recordSession: recordSession, tty: tty)
     }
 
     @MainActor
@@ -798,8 +948,12 @@ extension BatchButton where Label == Text {
 
 public struct JourneyInput: Codable, Sendable, Hashable {
     public var file: String
-    public init(file: String) {
+    public var recordSession: String?
+    public var tty: Bool?
+    public init(file: String, recordSession: String? = nil, tty: Bool? = nil) {
         self.file = file
+        self.recordSession = recordSession
+        self.tty = tty
     }
 }
 
@@ -854,16 +1008,22 @@ public struct JourneyIntent: AppIntent {
 
     @Parameter(title: "Journey file", description: "A JSON file of recorded steps.")
     public var file: String
+    @Parameter(title: "Record session to", description: "Add this command and its reply to a session file that hackamore demo replays. Keeps the app's window, not the rest of the Mac.")
+    public var recordSession: String?
+    @Parameter(title: "Tree", description: "Show the reply as a tree a person reads, not JSON.")
+    public var tty: Bool?
 
     public init() {}
 
     public init(_ input: JourneyInput) {
         self.init()
         self.file = input.file
+        self.recordSession = input.recordSession
+        self.tty = input.tty
     }
 
     public var input: JourneyInput {
-        JourneyInput(file: file)
+        JourneyInput(file: file, recordSession: recordSession, tty: tty)
     }
 
     @MainActor

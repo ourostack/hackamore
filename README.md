@@ -18,6 +18,7 @@ Part of [Ouro UI](https://ui.ouroboros.bot/): reins for apps that never had any.
 git clone https://github.com/ourostack/hackamore && cd hackamore
 node bin/hackamore.mjs doctor      # what this Mac has, and the one next step if it's missing the grant
 node bin/hackamore.mjs ls Finder   # the screen as data, plus the actions that fit it right now
+node bin/hackamore.mjs demo        # a recorded session played back: no grant, nothing on this Mac read or driven
 ```
 
 Needs macOS 14 or later, Node 20 or later and Xcode's command-line tools (`swiftc` builds the engine on first use). The first run needs Accessibility for the process that runs it; `hackamore agent install` gives that grant to a small app of its own instead, so a person grants it once.
@@ -46,6 +47,7 @@ hackamore batch '[{"action":"click","input":{"element":"button[7]"}},
 - **Three ways to say no:** `action-unavailable`, `input-invalid` and `action-failed`, plus `person-active`, `app-protected`, `screen-locked` and `permission-missing`. Each refusal names the thing, the problem and the fix. Exit codes: 0 ok, 1 failed, 2 refused or a bad command line.
 - **`batch` runs many steps in one call.** Each step may carry an `until` that is checked next to the screen, so a form fill is one round trip. `--diff` returns only what changed against the screen you last read.
 - **`--record <file>` and `journey`.** Record steps while you work, replay them as one batch.
+- **`--record-session <file>` and `demo`.** Keep each command, its reply, its exit code and its time as one JSON line, and play the session back anywhere with `hackamore demo <file>`: no engine, no gate, no grant. A session keeps the app's window, not the rest of the Mac (other apps, menu-bar apps' windows, system alerts and Keychain item names are left out), so it takes no `--diff`. `--tty` shows a reply as a tree a person reads.
 
 `hackamore help` lists every command with an example, and `hackamore help --json` is the same table for a program.
 
@@ -97,6 +99,7 @@ The agent app is built by this repository's release workflow, which publishes th
 | This repository's own `hackamore ls` on a real Mac | **Live on our Mac mini**, through the resident agent and through the signed v0.1.1 build (no new grant needed). **Not yet run on the laptop**, which was offline |
 | Pixels through a KVM (notification banners, System Settings' password sheet, dialogs) | **Live on our Mac mini**, through housesitter's KVM |
 | Developer ID signing and notarization of releases | **Real**: the v0.1.2 release workflow signed and notarized the agent; the grant carried over to the signed build on our Mac mini |
-| A recorded demo and a `hackamore demo` command | **Not built yet** |
+| `hackamore demo`, `--record-session` and `--tty` | **Fakes**, in CI on every pull request. The session that ships (`demo/calculator.session.jsonl`) was made with a fake Calculator, and `demo` says so |
+| A session recorded from a real app on our Mac mini, and the front-page GIF rendered from it in CI (`demo/demo.tape`) | **Not recorded yet** |
 
 MIT licensed. Made by [Ari Mendelow](https://mendelow.me/).

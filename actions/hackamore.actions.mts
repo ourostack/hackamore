@@ -14,6 +14,8 @@ export const screenRead = defineAction({
     layer: field.enum({ label: "Layer", description: "Which layer reads the screen: auto, the accessibility tree (ax) or pixels.", optional: true, values: ["auto", "ax", "pixels"], default: "auto" }),
     noMenus: field.boolean({ label: "No menus", description: "Leave out the menu bar.", optional: true }),
     diff: field.boolean({ label: "Diff", description: "Show only what changed since the last read.", optional: true }),
+    recordSession: field.string({ label: "Record session to", description: "Add this command and its reply to a session file that hackamore demo replays. Keeps the app's window, not the rest of the Mac.", optional: true }),
+    tty: field.boolean({ label: "Tree", description: "Show the reply as a tree a person reads, not JSON.", optional: true }),
   },
   output: {
     elements: field.string({ label: "Elements", description: "JSON: the screen's elements and the actions each accepts." }),
@@ -66,6 +68,8 @@ export const doAction = defineAction({
     idle: field.number({ label: "Idle seconds", description: "Refuse unless nobody has used the Mac for this many seconds.", optional: true, min: 0, default: 90 }),
     record: field.string({ label: "Record to", description: "Write the step to this file, for a journey.", optional: true }),
     diff: field.boolean({ label: "Diff", description: "Show only what changed after the action.", optional: true }),
+    recordSession: field.string({ label: "Record session to", description: "Add this command and its reply to a session file that hackamore demo replays. Keeps the app's window, not the rest of the Mac.", optional: true }),
+    tty: field.boolean({ label: "Tree", description: "Show the reply as a tree a person reads, not JSON.", optional: true }),
   },
   output: {
     state: field.string({ label: "State", description: "ok, failed or refused, and the screen after the action." }),
@@ -86,6 +90,8 @@ export const batchAction = defineAction({
     idle: field.number({ label: "Idle seconds", description: "Refuse unless nobody has used the Mac for this many seconds.", optional: true, min: 0, default: 90 }),
     record: field.string({ label: "Record to", description: "Write the steps to this file, for a journey.", optional: true }),
     diff: field.boolean({ label: "Diff", description: "Show only what changed after the last step.", optional: true }),
+    recordSession: field.string({ label: "Record session to", description: "Add this command and its reply to a session file that hackamore demo replays. Keeps the app's window, not the rest of the Mac.", optional: true }),
+    tty: field.boolean({ label: "Tree", description: "Show the reply as a tree a person reads, not JSON.", optional: true }),
   },
   output: {
     state: field.string({ label: "State", description: "ok, failed or refused, and the screen after the last step run." }),
@@ -102,11 +108,28 @@ export const journeyAction = defineAction({
   agent: "Replay a recorded journey of steps on an app on this Mac, which other people may see.",
   input: {
     file: field.string({ label: "Journey file", description: "A JSON file of recorded steps.", arg: true }),
+    recordSession: field.string({ label: "Record session to", description: "Add this command and its reply to a session file that hackamore demo replays. Keeps the app's window, not the rest of the Mac.", optional: true }),
+    tty: field.boolean({ label: "Tree", description: "Show the reply as a tree a person reads, not JSON.", optional: true }),
   },
   output: {
     state: field.string({ label: "State", description: "ok, failed or refused, and the screen after the last step run." }),
   },
   cli: "journey",
+});
+
+export const demoRead = defineAction({
+  id: "demo",
+  consent: "read",
+  label: "Watch a recorded session",
+  description: "Replay a recorded session: each command, its reply and its timing, with no Accessibility grant. Nothing on this Mac is read or driven.",
+  agent: "Replay a recorded session of hackamore commands and their replies, to see what hackamore does before anything is granted. Read-only; reads nothing on this Mac.",
+  input: {
+    session: field.string({ label: "Session", description: "A session file made with --record-session. Defaults to the one that ships with hackamore.", optional: true, arg: true }),
+  },
+  output: {
+    steps: field.string({ label: "Steps", description: "One JSON line per command when piped or with --json: the command, its exit code, its time and its reply." }),
+  },
+  cli: "demo",
 });
 
 export const agentAction = defineAction({
@@ -145,4 +168,4 @@ export const wireAction = defineAction({
   cli: "wire",
 });
 
-export default defineActions("hackamore", [screenRead, gateCheck, doctorRead, doAction, batchAction, journeyAction, agentAction, wireAction], { tool: "hackamore" });
+export default defineActions("hackamore", [screenRead, gateCheck, doctorRead, demoRead, doAction, batchAction, journeyAction, agentAction, wireAction], { tool: "hackamore" });

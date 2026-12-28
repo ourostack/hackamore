@@ -9,6 +9,7 @@ export const componentAx = {
     { id: "ls", summary: "Read the front app, or the named app, as elements with the actions that make sense on it right now.", effect: "private", agent: true },
     { id: "gate-check", summary: "Check whether an agent may touch this screen now: unlocked, and nobody has used it for the idle time.", effect: "private", agent: true },
     { id: "doctor", summary: "See what this Mac has for hackamore: the agent, the grant, the gate, the config and the next step if something is missing.", effect: "private", agent: true },
+    { id: "demo", summary: "Replay a recorded session: each command, its reply and its timing, with no Accessibility grant. Nothing on this Mac is read or driven.", effect: "private", agent: true },
     { id: "do", summary: "Run one action (click, set_value, type_text, press_key, menu, scroll, perform, open_app, activate) on an app and get the screen after it.", effect: "others", agent: true },
     { id: "batch", summary: "Run many steps on an app in one call; the run stops at the first refusal or unmet check.", effect: "others", agent: true },
     { id: "journey", summary: "Replay a journey recorded with --record as one batch.", effect: "others", agent: true },
@@ -22,6 +23,7 @@ export const twins = {
     "ls": "hackamore ls [<app>]",
     "gate-check": "hackamore gate [<action>=check]",
     "doctor": "hackamore doctor",
+    "demo": "hackamore demo [<session>]",
     "do": "hackamore do <action> [<inputJson>]",
     "batch": "hackamore batch <steps>",
     "journey": "hackamore journey <file>",
@@ -36,6 +38,7 @@ export const controls = {
   "ls": { label: "Read the screen", description: "Read the front app, or the named app, as elements with the actions that make sense on it right now.", consent: "read", props: { "data-ax-action": "ls" } },
   "gate-check": { label: "Check the gate", description: "Check whether an agent may touch this screen now: unlocked, and nobody has used it for the idle time.", consent: "read", props: { "data-ax-action": "gate-check" } },
   "doctor": { label: "Check this Mac", description: "See what this Mac has for hackamore: the agent, the grant, the gate, the config and the next step if something is missing.", consent: "read", props: { "data-ax-action": "doctor" } },
+  "demo": { label: "Watch a recorded session", description: "Replay a recorded session: each command, its reply and its timing, with no Accessibility grant. Nothing on this Mac is read or driven.", consent: "read", props: { "data-ax-action": "demo" } },
   "do": { label: "Run one action on an app", description: "Run one action (click, set_value, type_text, press_key, menu, scroll, perform, open_app, activate) on an app and get the screen after it.", consent: "write", props: { "data-ax-action": "do" } },
   "batch": { label: "Run many actions on an app", description: "Run many steps on an app in one call; the run stops at the first refusal or unmet check.", consent: "write", props: { "data-ax-action": "batch" } },
   "journey": { label: "Replay a recorded journey", description: "Replay a journey recorded with --record as one batch.", consent: "write", props: { "data-ax-action": "journey" } },
@@ -46,9 +49,11 @@ export const controls = {
 // Web's CLI hands run() its flags by name, which are kebab-case (--can-edit); every other door uses the field's
 // name (canEdit). fromCli renames them, so a command's run() calls the same handler as MCP, WebMCP and Apple.
 export const cliInput: Readonly<Record<string, Readonly<Record<string, string>>>> = {
-  "ls": { "no-menus": "noMenus" },
+  "ls": { "no-menus": "noMenus", "record-session": "recordSession" },
   "gate-check": { "max-min": "maxMin" },
-  "do": { "input-json": "inputJson" },
+  "do": { "input-json": "inputJson", "record-session": "recordSession" },
+  "batch": { "record-session": "recordSession" },
+  "journey": { "record-session": "recordSession" },
   "agent": { "when-idle": "whenIdle", "developer-id": "developerId", "ad-hoc": "adHoc", "person-here": "personHere" },
 };
 
