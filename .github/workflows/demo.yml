@@ -1,7 +1,7 @@
 name: Demo GIF
 # Renders the front-page GIF from the session that ships (demo/calculator.session.jsonl) with vhs, on Linux: the GIF is
-# `hackamore demo` in a terminal, so no Mac and no app is drawn. It is an artifact until a session recorded from a real
-# app replaces the fake one, and then the README shows it.
+# `hackamore demo` in a terminal, so no Mac and no app is drawn. It checks the tape still renders; the GIF the README shows
+# (demo/hackamore-demo.gif) is committed from the "Record the demo" workflow.
 on:
   pull_request:
     paths: [demo/**, src/demo.mjs, .github/workflows/demo.yml]

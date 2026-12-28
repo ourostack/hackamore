@@ -21,6 +21,8 @@ node bin/hackamore.mjs ls Finder   # the screen as data, plus the actions that f
 node bin/hackamore.mjs demo        # a recorded session played back: no grant, nothing on this Mac read or driven
 ```
 
+![hackamore demo: Calculator's window as a tree, then 7 × 6 = 42 in one batch, then a click on a button that isn't there, refused with nothing moved](demo/hackamore-demo.gif)
+
 Needs macOS 14 or later, Node 20 or later and Xcode's command-line tools (`swiftc` builds the engine on first use). The first run needs Accessibility for the process that runs it; `hackamore agent install` gives that grant to a small app of its own instead, so a person grants it once.
 
 ## Why I built it
@@ -99,7 +101,7 @@ The agent app is built by this repository's release workflow, which publishes th
 | This repository's own `hackamore ls` on a real Mac | **Live on our Mac mini**, through the resident agent and through the signed v0.1.1 build (no new grant needed). **Not yet run on the laptop**, which was offline |
 | Pixels through a KVM (notification banners, System Settings' password sheet, dialogs) | **Live on our Mac mini**, through housesitter's KVM |
 | Developer ID signing and notarization of releases | **Real**: the v0.1.2 release workflow signed and notarized the agent; the grant carried over to the signed build on our Mac mini |
-| `hackamore demo`, `--record-session` and `--tty` | **Fakes**, in CI on every pull request. The session that ships (`demo/calculator.session.jsonl`) was made with a fake Calculator, and `demo` says so |
-| A session recorded from a real app on our Mac mini, and the front-page GIF rendered from it in CI (`demo/demo.tape`) | **Not recorded yet** |
+| `hackamore demo`, `--record-session` and `--tty` | **Fakes**, in CI on every pull request |
+| The session that ships (`demo/calculator.session.jsonl`) and the GIF above, rendered from it by `demo/demo.tape` | **Real**: recorded from Calculator on a GitHub macOS runner by the "Record the demo" workflow ([run 52217463377](https://github.com/ourostack/hackamore/actions/runs/52217463377)); not yet on our Mac mini |
 
 MIT licensed. Made by [Ari Mendelow](https://mendelow.me/).
