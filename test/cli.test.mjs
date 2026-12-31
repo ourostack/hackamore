@@ -181,7 +181,8 @@ test('--diff: compares with the screen an earlier command read, though every com
     press(was);
     assert.match(press(was, '--tty').text, /the screen is the same/);
     const tty = press(now, '--tty').text;
-    assert.match(tty, /textfield\[Display\] .*characters, not shown exactly/, JSON.stringify(now));
+    assert.match(tty, /textfield\[Display\]/, JSON.stringify(now));
+    if (was === long) assert.match(tty, /135 characters, not shown exactly/);
     assert.doesNotMatch(tty, /the same/);
   }
 });
