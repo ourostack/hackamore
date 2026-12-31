@@ -200,7 +200,7 @@
         },
         "diff": {
           "label": "Diff",
-          "description": "Show only what changed after the action.",
+          "description": "Show only what changed since the last screen read here.",
           "optional": true,
           "kind": "boolean"
         },
@@ -262,7 +262,7 @@
         },
         "diff": {
           "label": "Diff",
-          "description": "Show only what changed after the last step.",
+          "description": "Show only what changed since the last screen read here.",
           "optional": true,
           "kind": "boolean"
         },

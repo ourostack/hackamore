@@ -53,7 +53,8 @@ export function version({ root = ROOT, run = spawnSync } = {}) {
 
 // The engine that answers may be this shell's own, so an agent without its grant is said apart: other shells and
 // schedules depend on it.
-export function readiness({ ax, agent }) {
+export function readiness({ ax, agent, down = null }) {
+  if (down) return { ok: false, next: [down] };
   if (agent.running && !agent.ax) return { ok: false, next: [ax ? `the engine works from this shell, but the installed agent has no Accessibility grant: ${A.GRANT_STEP}` : A.GRANT_STEP] };
   if (!ax) return { ok: false, next: ['hackamore agent install, then grant it with a person at the Mac'] };
   return { ok: true, next: agent.running ? [] : ['the engine works from this shell; hackamore agent install makes it resident and gives it its own grant'] };
@@ -68,12 +69,13 @@ async function doctor() {
   const E = await A.engine();
   const trust = await E.req('trust', {}, 3000);
   E.stop?.();
-  const { ok, next } = readiness({ ax: Boolean(trust.ax), agent: st });
+  const down = trust.ok === false || (E.agentSilent && !trust.ax) ? A.engineDown(E, trust).message : null;
+  const { ok, next } = readiness({ ax: Boolean(trust.ax), agent: st, down });
   return {
     ok,
     engine: E.kind || 'child',
-    accessibility: Boolean(trust.ax),
-    screen_capture: Boolean(trust.screen_capture),
+    accessibility: trust.ok === false ? null : Boolean(trust.ax),
+    screen_capture: trust.ok === false ? null : Boolean(trust.screen_capture),
     agent: { running: st.running, installed: st.installed, accessibility: st.running ? Boolean(st.ax) : null, source: st.source },
     gate: { open: gate.open, why: gate.why },
     config: { protected_extra: cfg.protected.length, secrets: cfg.secrets.length, secret_rules: cfg.secret_rules.length, prompt_decisions: cfg.prompt_decisions.length, clients_extra: cfg.clients.length },

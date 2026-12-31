@@ -3,6 +3,7 @@
 // renderer is `--tty` on ls, do, batch and journey.
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { dateChanges } from './ax.mjs';
 import { paint, terminalStyle } from '../lib/ouro-ui/registry/ouro/ax/terminal.ts';
 
 export const SESSION_VERSION = 1;
@@ -85,28 +86,66 @@ export function treeText(view, { p = paint({ color: false }) } = {}) {
   const depth = (k, seen = 0) => (parent[k] == null || seen > els.length ? 0 : 1 + depth(els.findIndex((e) => e.i === parent[k]), seen + 1));
   els.forEach((e, k) => {
     const marks = [e.value != null && e.value !== '' ? `= ${JSON.stringify(e.value)}` : '', e.focused ? 'focused' : '', e.selected ? 'selected' : '', e.enabled === false ? 'disabled' : ''].filter(Boolean).join('  ');
-    out.push(`${'  '.repeat(depth(k) + 1)}${p.dim(`#${e.i}`)} ${e.enabled === false ? p.dim(lastSeg(e.ref)) : lastSeg(e.ref)}${marks ? `  ${p.cyan(marks)}` : ''}`);
+    out.push(`${'  '.repeat(depth(k) + 1)}${p.dim(`#${e.i}`)} ${e.enabled === false ? p.dim(lastSeg(e.ref)) : lastSeg(e.ref)}${marks ? `  ${p.cyan(marks)}` : ''}${unreadText(e, p)}`);
   });
+  for (const d of s.dates || []) out.push(dateText(d, p));
   if (!els.length) out.push(`  ${p.dim(s.note || 'nothing on this screen to act on')}`);
   const acts = (view.actions || []).map((a) => a.name);
   if (acts.length) out.push(p.dim(`  actions: ${acts.join(', ')}`));
   return out.join('\n');
 }
 
-// What a person sees change between two screens: the elements that are new or differ, one line each.
+const dateText = (d, p) => `  date${d.label ? `[${d.label}]` : ''}  ${p.cyan(`= ${JSON.stringify(d.value)}`)}${d.selected ? `  ${p.cyan('selected')}` : ''}${d.enabled === false ? `  ${p.cyan('disabled')}` : ''}${unreadText(d, p)}`;
+const unreadText = (e, p) => (Array.isArray(e.unread) ? `  ${p.dim(`(couldn't read: ${e.unread.join(', ')})`)}` : '');
+const selectionText = (s, p) => (!s ? '' : `  ${p.dim(s.start === undefined ? `(${s.chars} characters selected)` : s.start === s.end ? `(caret at ${s.start})` : `(selected ${s.start} to ${s.end}${s.parts ? `, in ${s.parts} parts` : ''})`)}`);
+const shownValue = (e, p) => `${e.value != null ? `  ${p.cyan(`= ${JSON.stringify(e.value)}`)}` : ''}${e.whole_text ? `  ${p.dim(`(${e.whole_text.chars != null ? `${e.whole_text.chars} characters, ` : ''}not shown exactly)`)}` : ''}${selectionText(e.selection, p)}${unreadText(e, p)}`;
+const goneDate = (d, p) => `  ${p.dim(`gone: date${d.label ? `[${d.label}]` : ''}, which was ${JSON.stringify(d.value)}`)}`;
+const gone = (ref, p) => `  ${p.dim(`gone: ${lastSeg(ref)}`)}`;
+
+// What a person sees change between two screens: the elements that are new or differ, one line each, then what is gone.
 function changesText(prev, next, p) {
-  const key = (e) => JSON.stringify([e.ref, e.value ?? null, e.enabled ?? true, e.focused ?? false, e.selected ?? false]);
-  const before = new Set((prev.state?.elements || []).map(key));
-  const changed = (next.state?.elements || []).filter((e) => !before.has(key(e)));
-  if (!changed.length) return p.dim('  the screen is the same');
-  return changed.map((e) => `  ${p.dim(`#${e.i}`)} ${lastSeg(e.ref)}${e.value != null ? `  ${p.cyan(`= ${JSON.stringify(e.value)}`)}` : ''}`).join('\n');
+  const key = (e) => JSON.stringify([e.ref, e.value ?? null, e.whole_text ?? null, e.selection ?? null, e.enabled ?? true, e.focused ?? false, e.selected ?? false]);
+  const was = prev.state?.elements || [], now = next.state?.elements || [];
+  const before = new Set(was.map(key)), refs = new Set(now.map((e) => e.ref));
+  const out = now.filter((e) => !before.has(key(e))).map((e) => `  ${p.dim(`#${e.i}`)} ${lastSeg(e.ref)}${shownValue(e, p)}`);
+  const dates = dateChanges(prev.state?.dates, next.state?.dates);
+  out.push(...dates.changed.map((d) => dateText(d, p)), ...dates.gone.map((d) => goneDate(d, p)));
+  out.push(...was.filter((e) => !refs.has(e.ref)).map((e) => gone(e.ref, p)));
+  return out.length ? out.join('\n') : p.dim('  nothing shown here changed');
+}
+
+// A --diff as a person reads it: what is new or differs, then what is gone, then what couldn't be told.
+function diffText(d, p) {
+  const out = [];
+  if (d.focus) out.push(`  ${p.bold(d.focus)}`);
+  const w = d.state?.window;
+  if (w) out.push(`  window${'title' in w ? `: ${w.title ? JSON.stringify(w.title) : 'no title'}` : ''}${w.frame ? `, at ${w.frame[0]},${w.frame[1]}, ${w.frame[2]} by ${w.frame[3]}` : ''}${w.minimized ? ', minimized' : ''}`);
+  for (const e of d.put || []) out.push(`  ${lastSeg(e.ref)}${shownValue(e, p)}${e.focused ? `  ${p.cyan('focused')}` : ''}${e.selected ? `  ${p.cyan('selected')}` : ''}${e.enabled === false ? `  ${p.cyan('disabled')}` : ''}`);
+  for (const x of d.state?.dates || []) out.push(dateText(x, p));
+  for (const ref of d.del || []) out.push(gone(ref, p));
+  for (const x of d.dates_gone || []) out.push(goneDate(x, p));
+  for (const ref of d.not_found || []) out.push(`  ${p.dim(`not found in this read, but it may still be there: ${lastSeg(ref)}`)}`);
+  for (const m of d.menus?.added || []) out.push(`  menu: ${m}`);
+  for (const m of d.menus?.gone || []) out.push(`  ${p.dim(`gone from the menus: ${m}`)}`);
+  if (d.menus?.reordered) out.push(p.dim('  the menus are in another order'));
+  for (const a of d.state?.alerts || []) out.push(`  alert: ${a.text || a.title || a.owner}`);
+  const also = [...(d.path && !d.focus ? ['path'] : []), ...Object.keys(d.state || {}).filter((k) => k !== 'dates' && !(k === 'window' && w) && (k !== 'alerts' || !d.state.alerts.length)), ...(d.state_del || []), ...Object.keys(d.context || {}), ...(d.order && !d.put && !d.del ? ['the order of the elements'] : []), ...(d.actions_put || d.actions_order ? ['what can be done here'] : [])];
+  if (also.length) out.push(p.dim(`  also changed: ${[...new Set(also)].join(', ')}`));
+  if (d.unshown) out.push(p.dim(`  ${d.unshown}`));
+  const menus = d.left_out?.includes('menus') ? ' (menus not compared)' : '';
+  if (d.same) out.push(p.dim(`  ${d.compared || 'the screen'} is the same${menus}${d.not_given ? ` (the app doesn't give: ${d.not_given.join(', ')})` : ''}`));
+  else if (!out.length) out.push(p.dim(`  no change seen${menus}`));
+  if (d.unsure) out.push(p.dim(`  can't tell whether more changed: ${d.unsure}`));
+  return out.join('\n');
 }
 
 // One reply as a person reads it: ls is the tree; do, batch and journey say what happened, then the screen after (or,
 // given the screen before, only what changed on it).
 export function replyText(reply, { p = paint({ color: false }), prev = null } = {}) {
   if (!reply || typeof reply !== 'object') return String(reply);
-  if (reply.state) return treeText(reply, { p });
+  const note = reply.no_diff ? p.dim(`  ${reply.no_diff}`) : null;
+  if (reply.state) return [note, treeText(reply, { p })].filter(Boolean).join('\n');
+  if (reply.diff) return diffText(reply.diff, p);
   const lines = [];
   for (const st of reply.steps || []) {
     const e = st.error;
@@ -121,8 +160,9 @@ export function replyText(reply, { p = paint({ color: false }), prev = null } = 
     if (reply.error.fix) lines.push(`  ${p.dim(`fix: ${reply.error.fix}`)}`);
   }
   if (reply.recorded) lines.push(p.dim(`  recorded to ${reply.recorded.file}`));
+  if (note) lines.push(note);
   if (reply.screen?.state) lines.push(prev?.state && prev.state.window?.title === reply.screen.state.window?.title && prev.state.app?.name === reply.screen.state.app?.name ? changesText(prev, reply.screen, p) : treeText(reply.screen, { p }));
-  else if (reply.screen?.diff) lines.push(p.dim('  (the screen as a diff: run without --diff to see it as a tree)'));
+  else if (reply.screen?.diff) lines.push(diffText(reply.screen.diff, p));
   const ms = reply.e2e_ms ?? reply.timing?.e2e_ms;
   if (ms != null) lines.push(p.dim(`  ${ms} ms`));
   return lines.join('\n');

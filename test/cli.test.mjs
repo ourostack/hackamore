@@ -215,6 +215,112 @@ test('cmdUiReins: ls, do and --record go through the transport, and a refusal ke
   assert.match(out.at(-1).error.fix, /use one of: click/);
 });
 
+// An engine in a file of its own, so each CLI call is a new process against the same made-up app: pressing 7 types it.
+const KEYPAD_ENGINE = `#!/usr/bin/env node
+const fs = require('fs'), path = require('path');
+const file = path.join(process.env.HOME, 'display');
+const APP = { name: 'Fixture', bundle: 'com.example.fixture', pid: 1, active: true };
+const display = () => { try { return fs.readFileSync(file, 'utf8'); } catch { return '0'; } };
+const sent = (raw) => { const t = raw.trim(); return { ...(t ? { value: t } : {}), ...(t === raw ? {} : { whole: { value: { text: raw, chars: raw.length } } }) }; };
+const buttons = Array.from({ length: 40 }, (_, n) => ({ p: 'w0.' + (n + 1), role: 'AXButton', title: 'Key ' + n, frame: [10 + (n % 8) * 30, 60 + Math.floor(n / 8) * 30, 25, 25], actions: ['AXPress'] }));
+require('readline').createInterface({ input: process.stdin }).on('line', (line) => {
+  const q = JSON.parse(line);
+  if (q.op === 'perform') fs.writeFileSync(file, fs.existsSync(file + '.next') ? fs.readFileSync(file + '.next', 'utf8') : '7');
+  const r = q.op === 'trust' ? { ax: true } : q.op === 'idle' ? { idle: 9999, locked: false, why: 'unlocked', now: Math.floor(Date.now() / 1000) }
+    : q.op === 'apps' ? { apps: [APP], front: APP } : q.op === 'front' ? { front: APP } : q.op === 'windows' ? { windows: [] } : q.op === 'menus' ? { menus: [{ p: 'm0', title: 'File', items: [{ p: 'm0.0', title: 'New' }, { p: 'm0.1', title: 'Undo', enabled: display() === '7' }] }] }
+    : q.op === 'tree' ? { whole_text: true, all_values: true, windows: [{ p: 'w0', role: 'AXWindow', title: 'Keypad', frame: [0, 0, 400, 400], children: [{ p: 'w0.0', role: 'AXTextField', desc: 'Display', ...sent(display()), frame: [10, 10, 200, 30] }, ...buttons] }] } : {};
+  process.stdout.write(JSON.stringify({ id: q.id, ok: true, ...r }) + '\\n');
+});
+`;
+
+test('--diff: compares with the screen an earlier command read, though every command is its own process', () => {
+  const home = tmp();
+  fs.writeFileSync(path.join(home, A.XRAY_MARKER), 'ok');
+  const engine = path.join(home, 'engine.cjs');
+  fs.writeFileSync(engine, KEYPAD_ENGINE, { mode: 0o755 });
+  const env = { ...process.env, HOME: home, HACKAMORE_CACHE: path.join(home, 'cache'), HACKAMORE_GATE_STATE: path.join(home, 'gate.json'), HACKAMORE_ENGINE_STUB: engine };
+  const run = (...args) => {
+    const r = spawnSync(process.execPath, [path.join(ROOT, 'bin/hackamore.mjs'), ...args], { encoding: 'utf8', env });
+    assert.equal(r.status, 0, `${args.join(' ')}: ${r.stdout}${r.stderr}`);
+    return { text: r.stdout, json: args.includes('--tty') ? null : JSON.parse(r.stdout) };
+  };
+  const first = run('ls', '--diff').json;
+  assert.match(first.no_diff, /no earlier screen was read here/, 'nothing to compare with is said, not hidden');
+  assert.equal(first.state.elements.length, 41);
+
+  const full = run('ls');
+  const pressed = run('do', 'click', '{"element":"button[Key 7]"}', '--diff');
+  assert.equal(pressed.json.no_diff, undefined);
+  assert.equal(pressed.json.screen.state, undefined, 'the whole screen is not sent');
+  assert.deepEqual(pressed.json.screen.diff.put.map((e) => [e.ref, e.value]), [['textfield[Display]', '7']], 'only the display changed');
+  assert.deepEqual(pressed.json.screen.diff.menus, { added: ['File > Undo'] }, 'and the menu item the press turned on, read after it');
+  assert.ok(pressed.text.length < full.text.length / 4, `${pressed.text.length} characters against ${full.text.length}`);
+
+  const same = run('ls', '--diff').json;
+  assert.deepEqual(Object.keys(same.diff).sort(), ['rev', 'same', 'since'], 'an unchanged screen is a line, not the screen');
+  assert.match(run('do', 'click', '{"element":"button[Key 7]"}', '--diff', '--tty').text, /the screen is the same/);
+
+  assert.deepEqual(run('ls', '--no-menus', '--diff').json.diff.left_out, ['menus']);
+  const back = run('do', 'click', '{"element":"button[Key 7]"}', '--diff').json.screen.diff;
+  assert.deepEqual([back.same, back.left_out, back.menus], [true, ['menus'], undefined], 'menus the last read left out are not new');
+
+  const press = (text, ...flags) => { fs.writeFileSync(path.join(home, 'display.next'), text); return run('do', 'click', '{"element":"button[Key 7]"}', '--diff', ...flags); };
+  const long = 'x'.repeat(130);
+  for (const [was, now] of [[long, `${long} more`], ['milk', 'milk\n'], ['milk', 'milk '], ['a\nb', 'a\n\nb']]) {
+    press(was);
+    assert.equal(press(was).json.screen.diff.same, true, 'untouched');
+    assert.deepEqual(press(now).json.screen.diff.put.map((e) => e.ref), ['textfield[Display]'], JSON.stringify(now));
+    press(was);
+    assert.match(press(was, '--tty').text, /the screen is the same/);
+    const tty = press(now, '--tty').text;
+    assert.match(tty, /textfield\[Display\]/, JSON.stringify(now));
+    if (was === long) assert.match(tty, /135 characters, not shown exactly/);
+    assert.doesNotMatch(tty, /the same/);
+  }
+});
+
+test('an engine that never answers, answers late, has no grant or meets a hung app: each says what it is, in good time', async () => {
+  const late = KEYPAD_ENGINE.replace("  process.stdout.write(JSON.stringify({ id: q.id, ok: true, ...r }) + '\\n');", "  setTimeout(() => process.stdout.write(JSON.stringify({ id: q.id, ok: true, ...r }) + '\\n'), Math.max(0, 10000 - process.uptime() * 1000));");
+  assert.notEqual(late, KEYPAD_ENGINE);
+  const engines = {
+    silent: '#!/usr/bin/env node\nprocess.stdin.resume();\n',
+    late,
+    ungranted: KEYPAD_ENGINE.replace('{ ax: true }', '{ ax: false }'),
+    prompt: KEYPAD_ENGINE,
+    hung: KEYPAD_ENGINE.replace('  const r = q.op', "  if (q.op === 'tree') return;\n  const r = q.op"),
+  };
+  const run = (kind, ...args) => new Promise((done) => {
+    const home = tmp(), engine = path.join(home, 'engine.cjs'), t0 = Date.now();
+    fs.writeFileSync(path.join(home, A.XRAY_MARKER), 'ok');
+    fs.writeFileSync(engine, engines[kind], { mode: 0o755 });
+    const c = spawn(process.execPath, [path.join(ROOT, 'bin/hackamore.mjs'), ...args], { env: { ...process.env, HOME: home, HACKAMORE_CACHE: path.join(home, 'cache'), HACKAMORE_GATE_STATE: path.join(home, 'gate.json'), HACKAMORE_ENGINE_STUB: engine } });
+    let out = '', err = '';
+    c.stdout.on('data', (d) => { out += d; }); c.stderr.on('data', (d) => { err += d; });
+    c.on('close', (code) => done({ code, out, err, s: (Date.now() - t0) / 1000, what: `${kind} ${args[0]}: exit ${code} after ${(Date.now() - t0) / 1000} s: ${out.slice(0, 600)}${err}` }));
+  });
+  const click = ['do', 'click', '{"element":"button[Key 7]"}'];
+  const [ls, act, steps, doctor, slow, noLs, noDo, hung, prompt] = await Promise.all([
+    run('silent', 'ls'), run('silent', ...click), run('silent', 'batch', '[{"until":{"$contains":"7"}}]'), run('silent', 'doctor', '--json'),
+    run('late', 'ls'), run('ungranted', 'ls'), run('ungranted', ...click), run('hung', 'ls'), run('prompt', 'ls'),
+  ]);
+  for (const r of [ls, act, steps, doctor]) {
+    assert.equal(r.code, 1, r.what);
+    assert.ok(r.s < 25, r.what);
+    assert.match(r.out, /the Mac engine didn't answer within 15 s/, r.what);
+    assert.match(r.out, /run it again once this Mac is less busy/, r.what);
+    assert.doesNotMatch(r.out + r.err, /permission|agent grant|System Settings|has no Accessibility/i, r.what);
+    assert.match(r.err, /waiting for the Mac engine to start/, r.what);
+  }
+  assert.equal(slow.code, 0, slow.what);
+  assert.equal(JSON.parse(slow.out).state.elements.length, 41, slow.what);
+  assert.equal(JSON.parse(noLs.out).state.layer, 'none', noLs.what);
+  assert.equal(noDo.code, 2, noDo.what);
+  assert.match(noDo.out, /permission-missing/, noDo.what);
+  // against a read that isn't hung, started at the same moment: a busy Mac slows both, and only a second wait passes 10 s
+  assert.ok(hung.s - prompt.s < 10, `${hung.what}\n${prompt.what}`);
+  assert.match(hung.out, /tree: engine-timeout/, hung.what);
+});
+
 test('cmdUiReins: named reads never fall back to untargeted remote pixels', async () => {
   let pixelCalled = false, output;
   const code = await A.cmdUiReins('ls', { app: 'Calculator' }, {

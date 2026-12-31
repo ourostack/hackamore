@@ -155,7 +155,7 @@
           },
           "diff": {
             "type": "boolean",
-            "description": "Show only what changed after the action."
+            "description": "Show only what changed since the last screen read here."
           },
           "recordSession": {
             "type": "string",
@@ -203,7 +203,7 @@
           },
           "diff": {
             "type": "boolean",
-            "description": "Show only what changed after the last step."
+            "description": "Show only what changed since the last screen read here."
           },
           "recordSession": {
             "type": "string",
