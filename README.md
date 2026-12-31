@@ -19,11 +19,12 @@ git clone https://github.com/ourostack/hackamore && cd hackamore
 node bin/hackamore.mjs doctor      # what this Mac has, and the one next step if it's missing the grant
 node bin/hackamore.mjs ls Finder   # the screen as data, plus the actions that fit it right now
 node bin/hackamore.mjs demo        # a recorded session played back: no grant, nothing on this Mac read or driven
+npm link                           # gives you the `hackamore` command that the rest of this page uses
 ```
 
 ![hackamore demo: Calculator's window as a tree, then 7 × 6 = 42 in one batch, then a click on a button that isn't there, refused with nothing moved](demo/hackamore-demo.gif)
 
-Needs macOS 14 or later, Node 20 or later and Xcode's command-line tools (`swiftc` builds the engine on first use). The first run needs Accessibility for the process that runs it; `hackamore agent install` gives that grant to a small app of its own instead, so a person grants it once.
+Needs macOS 14 or later, Node 20 or later and Xcode's command-line tools (`swiftc` builds the engine on first use). The first run needs Accessibility for the process that runs it; `hackamore agent install` gives that grant to a small app of its own instead, so a person grants it once. `hackamore agent uninstall` takes that app off the Mac again.
 
 ## Why I built it
 

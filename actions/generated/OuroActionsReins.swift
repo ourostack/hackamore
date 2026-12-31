@@ -34,7 +34,7 @@ extension JourneyInput: ReinsInput {
 }
 
 extension AgentInput: ReinsInput {
-    public static var reinsSchema: ReinsSchema { .object(properties: ["action": .oneOf(["status", "install", "build", "grant"]), "from": .string, "force": .boolean, "whenIdle": .boolean, "developerId": .boolean, "adHoc": .boolean, "notarize": .boolean, "personHere": .boolean], required: []) }
+    public static var reinsSchema: ReinsSchema { .object(properties: ["action": .oneOf(["status", "install", "uninstall", "build", "grant"]), "from": .string, "force": .boolean, "whenIdle": .boolean, "developerId": .boolean, "adHoc": .boolean, "notarize": .boolean, "personHere": .boolean], required: []) }
 }
 
 extension WireInput: ReinsInput {
@@ -77,7 +77,7 @@ extension ReinsAction {
         ReinsAction("journey", "Replay a recorded journey", input: JourneyInput.self) { input in _ = try await JourneyAction.run(input) }
     }
 
-    /// Look after the resident agent: Say whether the resident Ouro Reins Agent that holds the Accessibility grant is running; with a word, build it, install it, or raise the grant dialog (only with a person at the Mac).
+    /// Look after the resident agent: Say whether the resident Ouro Reins Agent that holds the Accessibility grant is running; with a word, build it, install it, remove it, or raise the grant dialog (only with a person at the Mac).
     public static func agent() -> ReinsAction {
         ReinsAction("agent", "Look after the resident agent", input: AgentInput.self) { input in _ = try await AgentAction.run(input) }
     }

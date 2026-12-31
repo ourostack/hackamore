@@ -124,6 +124,16 @@ test('prune: drops hidden, zero-size and scrolled-out nodes; labels rows by thei
   assert.equal(pw.value, undefined, 'a password field never carries a value');
 });
 
+test('prune: a value keeps its line breaks; labels and refs stay on one line', () => {
+  const area = (value, desc) => ({ p: 'w0.0', role: 'AXTextArea', desc, value, frame: [0, 0, 200, 100] });
+  const read = (n) => U.prune([{ p: 'w0', role: 'AXWindow', title: 'Note', frame: [0, 0, 400, 400], children: [n] }]).elements[0];
+  const e = read(area('Shopping list\nmilk', 'First\nnote'));
+  assert.equal(e.value, 'Shopping list\nmilk');
+  assert.equal(e.label, 'First note');
+  assert.match(e.ref, /textarea\[First note\]$/);
+  assert.equal(read(area('a\r\nb\u2028c  \t d', 'x')).value, 'a\nb\nc d');
+});
+
 test('prune: a ref grows a parent segment only when the last segment is ambiguous', () => {
   const w = [{ p: 'w0', role: 'AXWindow', title: 'W', frame: [0, 0, 500, 500], children: [
     { p: 'w0.0', role: 'AXToolbar', frame: [0, 0, 500, 40], children: [{ p: 'w0.0.0', role: 'AXButton', desc: 'Add', actions: ['AXPress'], frame: [0, 0, 20, 20] }] },
@@ -359,6 +369,8 @@ test('secretRuleVerdict: needs the app in front, no alert on top, a password fie
   const state = { app: { name: 'Setup Assistant', bundle: 'com.apple.SetupAssistant', front: true }, window: { title: null }, alerts: [], elements: [{ role: 'statictext', label: 'To set up iCloud, enter the password for “a@b.c”' }, { role: 'securetextfield', label: 'Password' }] };
   const field = { role: 'securetextfield' };
   assert.equal(U.secretRuleVerdict(rule, state, field), null);
+  const broken = state.elements.map((e) => (e.role === 'statictext' ? { ...e, value: String(e.value ?? e.label).replace(/ /g, '\n') } : e));
+  assert.equal(U.secretRuleVerdict(rule, { ...state, elements: broken }, field), null, 'a line break inside the words is a space to the rule');
   assert.match(U.secretRuleVerdict(rule, { ...state, app: { ...state.app, front: false } }, field), /in front/);
   assert.match(U.secretRuleVerdict(rule, { ...state, alerts: [{ owner: 'UserNotificationCenter' }] }, field), /alert/);
   assert.match(U.secretRuleVerdict(rule, state, { role: 'textfield' }), /password field/);

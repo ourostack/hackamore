@@ -49,7 +49,7 @@ export const doctorRead = defineAction({
   agent: "Report what this Mac has for hackamore and the next step if something is missing. Read-only.",
   input: {},
   output: {
-    ok: field.boolean({ label: "Ready", description: "True when the Accessibility grant is in place." }),
+    ok: field.boolean({ label: "Ready", description: "True when the Accessibility grant is in place, the resident agent's own too when it runs." }),
   },
   cli: "doctor",
 });
@@ -136,10 +136,10 @@ export const agentAction = defineAction({
   id: "agent",
   consent: "write",
   label: "Look after the resident agent",
-  description: "Say whether the resident Ouro Reins Agent that holds the Accessibility grant is running; with a word, build it, install it, or raise the grant dialog (only with a person at the Mac).",
-  agent: "Say whether the resident Ouro Reins Agent is running; install and build change only this Mac, and grant needs a person at it.",
+  description: "Say whether the resident Ouro Reins Agent that holds the Accessibility grant is running; with a word, build it, install it, remove it, or raise the grant dialog (only with a person at the Mac).",
+  agent: "Say whether the resident Ouro Reins Agent is running; install, uninstall and build change only this Mac, and grant needs a person at it.",
   input: {
-    action: field.enum({ label: "Action", description: "status, install, build or grant.", optional: true, arg: true, values: ["status", "install", "build", "grant"], default: "status" }),
+    action: field.enum({ label: "Action", description: "status, install, uninstall, build or grant.", optional: true, arg: true, values: ["status", "install", "uninstall", "build", "grant"], default: "status" }),
     from: field.string({ label: "From", description: "With install: the folder to install from.", optional: true }),
     force: field.boolean({ label: "Force", description: "With install: replace what is installed.", optional: true }),
     whenIdle: field.boolean({ label: "When idle", description: "With install: only update an agent that is already here, and only while no session is using it. For a schedule.", optional: true }),

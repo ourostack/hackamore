@@ -57,12 +57,13 @@ export function stubEngineBin({ env = process.env, home = os.homedir() } = {}) {
   return stub;
 }
 
-export async function engineBin({ src = path.join(HERE, '..', 'swift', 'ax-engine.swift'), cache = CACHE, compile = compileSwift } = {}) {
+export async function engineBin({ src = path.join(HERE, '..', 'swift', 'ax-engine.swift'), cache = CACHE, compile = compileSwift, say = console.error } = {}) {
   const h = createHash('sha256').update(fs.readFileSync(src)).digest('hex').slice(0, 12);
   const bin = path.join(cache, `ax-engine-${h}`);
   if (fs.existsSync(bin)) return bin;
   fs.mkdirSync(cache, { recursive: true, mode: 0o700 });
   const tmp = `${bin}.new-${process.pid}`;
+  say('hackamore: building the Mac engine, once for this version. It can take a minute.');
   const r = await compile(src, tmp);
   if (r.code !== 0) throw new Error(`ax-engine did not compile: ${String(r.stderr || '').slice(0, 400)}`);
   fs.renameSync(tmp, bin);
@@ -229,6 +230,8 @@ const NAMED_LANDMARK = new Set(['group', 'scrollarea', 'splitgroup', 'list', 'ta
 const PRESSY = ['AXPress', 'AXConfirm', 'AXPick', 'AXOpen'];
 
 const clean = (s, max = 60) => { if (s == null) return null; const t = String(s).replace(/\s+/g, ' ').trim(); return t ? (t.length > max ? `${t.slice(0, max - 1)}…` : t) : null; };
+// A value keeps its line breaks, so an agent can check the text it wrote.
+const valueText = (s, max = 120) => { const t = String(s).replace(/\r\n?|[\u2028\u2029]/g, '\n').replace(/[^\S\n]+/g, ' ').trim(); return t ? (t.length > max ? `${t.slice(0, max - 1)}…` : t) : null; };
 function textOf(n, depth = 0) {
   if (!n || depth > 3) return null;
   for (const k of n.children || []) {
@@ -294,8 +297,8 @@ export function prune(windows, { pid = 0, max = MAX_ELEMENTS, scope = '' } = {})
       if (role === 'securetextfield') can.push('type_secret');
       const e = { role, label: label || null, full: full.join(' > '), at: { pid, p: n.p } };
       // a text's value is its label, unless it's named apart from what it shows (Calculator's display: "Edit field")
-      if (n.value != null && (!TEXTY.has(role) || (label && clean(n.value) !== label && !EDITABLE.has(role))) && role !== 'row') e.value = clean(n.value, 120);
-      else if (n.value != null && (role === 'textfield' || role === 'textarea' || role === 'searchfield' || role === 'combobox')) e.value = clean(n.value, 120);
+      if (n.value != null && (!TEXTY.has(role) || (label && clean(n.value) !== label && !EDITABLE.has(role))) && role !== 'row') e.value = valueText(n.value);
+      else if (n.value != null && (role === 'textfield' || role === 'textarea' || role === 'searchfield' || role === 'combobox')) e.value = valueText(n.value);
       if (n.enabled === false) e.enabled = false;
       if (n.focused) e.focused = true;
       if (n.selected) e.selected = true;
@@ -572,10 +575,11 @@ export function secretRuleVerdict(rule, state, el) {
   if (rule.window && !new RegExp(rule.window, 'i').test(state.window?.title || '')) return `${rule.item} is scoped to a window titled like ${rule.window}`;
   const re = new RegExp(rule.text, 'i');
   const said = [state.window?.title, ...(state.elements || []).filter((e) => ['statictext', 'heading'].includes(e.role)).flatMap((e) => [e.label, e.value])].filter(Boolean);
-  if (!said.some((t) => re.test(String(t)))) return `${rule.item} is scoped to a dialog that says "${rule.text}", and this one doesn't`;
+  if (!said.some((t) => re.test(String(t).replace(/\s+/g, ' ')))) return `${rule.item} is scoped to a dialog that says "${rule.text}", and this one doesn't`;
   return null;
 }
 
+export const GRANT_STEP = 'a person turns on "Ouro Reins Agent" in System Settings > Privacy & Security > Accessibility: hackamore agent grant --person-here';
 export const PERMISSION_FIX = 'once per Mac, a person turns on "Ouro Reins Agent" in System Settings > Privacy & Security > Accessibility (and Screen & System Audio Recording for its pixel layer); `hackamore agent grant --person-here` raises the macOS dialog that opens that page. macOS asks for the Mac\'s password there, which agents never type, and agents never flip this setting themselves';
 
 // Per-process warm state: a resident process keeps it between requests, which is most of why a call is fast.

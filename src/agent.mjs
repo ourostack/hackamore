@@ -13,6 +13,8 @@
 //                                        Without --from: this checkout's dist/, else the latest GitHub release.
 //                                        --when-idle is for a schedule: it only updates an agent that is here, and only
 //                                        after IDLE.seconds with no session using it.
+//   hackamore agent uninstall            stop it and remove everything install put here. Its line in System Settings
+//                                        stays until a person removes it.
 //   hackamore agent status               is it running, which version, is a newer one published, does it hold
 //                                        Accessibility / Screen Recording
 //   hackamore agent grant --person-here  raise macOS's own Accessibility dialog for it; only with a person at the Mac
@@ -24,7 +26,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { AGENT_SOCK, LEGACY_SOCK, CACHE, SocketEngine } from './ax.mjs';
+import { AGENT_SOCK, LEGACY_SOCK, CACHE, GRANT_STEP, SocketEngine } from './ax.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(HERE, '..');
@@ -367,7 +369,7 @@ async function prove(swap, sock) {
   fs.rmSync(SWAP, { force: true });
   if (swap.previous) try { fs.renameSync(swap.previous, path.join(os.homedir(), '.Trash', `${APP_NAME}-${swap.from || 'old'}-${Date.now()}.app`)); } catch { /* macOS may keep a background job out of the Trash; it stays in the cache */ }
   if (failed) return { ok: false, state: 'launchd', why: failed };
-  return { ok: t.ok, state: t.ok ? 'installed' : 'not-answering', version: swap.version, ...(swap.from ? { from: swap.from } : {}), signed: swap.signed, pid: t.pid ?? null, ax: t.ax ?? null, screen_capture: t.screen_capture ?? null, ...(t.ax ? {} : { next: 'a person turns on "Ouro Reins Agent" in System Settings > Privacy & Security > Accessibility: hackamore agent grant --person-here' }) };
+  return { ok: t.ok, state: t.ok ? 'installed' : 'not-answering', version: swap.version, ...(swap.from ? { from: swap.from } : {}), signed: swap.signed, pid: t.pid ?? null, ax: t.ax ?? null, screen_capture: t.screen_capture ?? null, ...(t.ax ? {} : { next: GRANT_STEP }) };
 }
 
 // An install that was cut short left the old app aside. With no new one in place, the old one goes back; a new one that
@@ -442,6 +444,37 @@ async function installLocked({ force = false, from = null, whenIdle = false, fet
   return prove(swap, sock);
 }
 
+// Take the agent off this Mac: the LaunchAgent, the app, its socket, its log and what installs left in the cache. The
+// engine a shell built for itself stays, because commands still use it.
+export async function uninstall() {
+  const held = lock();
+  if (held == null) return { ok: false, state: 'already-running', why: 'a hackamore agent install is running. Fix: wait for it, then hackamore agent uninstall' };
+  try {
+    const job = `gui/${process.getuid()}/${LABEL}`;
+    const loaded = () => sh('/bin/launchctl', ['print', job]);
+    // An app deleted by hand leaves its job loaded. A job that another home's plist started isn't this one's to stop.
+    const l = loaded();
+    const plist = l.status === 0 ? (l.stdout.match(/^\s*path = (.+)$/m) || [])[1] : null;
+    const ours = l.status === 0 && (!plist || plist.trim() === PLIST);
+    const files = [PLIST, APP, ...new Set([agentSocket(), SOCK]), path.join(os.homedir(), 'Library/Logs/ouro-reins-agent.log'), SWAP, FAILED,
+      ...fs.readdirSync(CACHE).filter((f) => /^agent-(install|build)-/.test(f)).map((f) => path.join(CACHE, f))].filter((f) => fs.existsSync(f));
+    const had = ours || files.includes(PLIST) || files.includes(APP);
+    if (ours) {
+      sh('/bin/launchctl', ['bootout', job]);
+      const end = Date.now() + 15000;
+      while (loaded().status === 0) {
+        if (Date.now() > end) return { ok: false, state: 'still-running', why: `launchd did not stop it in 15 seconds, so nothing was removed. Fix: hackamore agent uninstall again, or restart the Mac first` };
+        await waitMs(200);
+      }
+    }
+    const kept = [];
+    for (const f of files) try { fs.rmSync(f, { recursive: true, force: true }); } catch (e) { kept.push(`${f} (${e.code || e.message})`); }
+    if (kept.length) return { ok: false, state: 'partly-removed', stopped: ours, why: `these could not be removed: ${kept.join(', ')}. Fix: remove them in Finder` };
+    if (!had) return { ok: true, state: 'not-installed' };
+    return { ok: true, state: 'uninstalled', stopped: ours, removed: files, next: `macOS keeps "${APP_NAME}" in System Settings > Privacy & Security > Accessibility (and Screen & System Audio Recording) until a person removes it there; left on, it counts again after a reinstall` };
+  } finally { fs.closeSync(held); }
+}
+
 export async function status({ fetchFn = fetch } = {}) {
   const installed = installedVersion();
   const [t, published] = await Promise.all([ping(), installed ? getRelease(MANIFEST_NAME, fetchFn, 3000, RELEASE_URL).then((x) => JSON.parse(String(x)).version, () => null) : null]);
@@ -463,9 +496,10 @@ export async function main({ action: sub = 'status', from = null, force, 'when-i
   let r;
   if (sub === 'build') r = build({ developerId: developerId ? true : adHoc ? false : 'auto', notarizeIt: Boolean(notarize) });
   else if (sub === 'install') r = await install({ force: Boolean(force), from, whenIdle: Boolean(whenIdle) });
+  else if (sub === 'uninstall') r = await uninstall();
   else if (sub === 'status') r = await status();
   else if (sub === 'grant') r = await grant({ personHere: Boolean(personHere) });
-  else throw new Error('usage: hackamore agent build [--developer-id|--ad-hoc] [--notarize] | install [--from <dir>] [--force] [--when-idle] | status | grant --person-here');
+  else throw new Error('usage: hackamore agent build [--developer-id|--ad-hoc] [--notarize] | install [--from <dir>] [--force] [--when-idle] | uninstall | status | grant --person-here');
   console.log(JSON.stringify({ machine: os.hostname(), sub, ...r }));
   return r.ok ? 0 : 1;
 }

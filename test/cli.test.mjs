@@ -122,3 +122,37 @@ test('cmdUiReins: ls, do and --record go through the transport, and a refusal ke
   assert.equal(out.at(-1).error.code, 'action-unavailable');
   assert.match(out.at(-1).error.fix, /use one of: click/);
 });
+
+test('doctor: an installed agent without its grant is not ready, even when this shell can drive', () => {
+  const r = CLI.readiness({ ax: true, agent: { running: true, ax: false } });
+  assert.equal(r.ok, false);
+  assert.match(r.next[0], /works from this shell.*Ouro Reins Agent.*Accessibility: hackamore agent grant --person-here/);
+  assert.deepEqual(CLI.readiness({ ax: true, agent: { running: true, ax: true } }), { ok: true, next: [] });
+  assert.equal(CLI.readiness({ ax: true, agent: { running: false, ax: null } }).ok, true, 'no agent: the shell\'s own grant is enough');
+  assert.match(CLI.readiness({ ax: false, agent: { running: false, ax: null } }).next[0], /^hackamore agent install/);
+});
+
+test('--version: a clone answers with its release tag, a package with its own number', () => {
+  const root = tmp();
+  fs.writeFileSync(path.join(root, 'package.json'), '{"version":"0.1.0"}');
+  assert.equal(CLI.version({ root }), '0.1.0', 'installed as a package, there is no clone to ask');
+  const git = (...a) => assert.equal(spawnSync('git', ['-C', root, '-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', ...a]).status, 0, a.join(' '));
+  git('init', '-q');
+  git('commit', '-q', '--allow-empty', '-m', 'one');
+  assert.match(CLI.version({ root }), /^0\.1\.0\+[0-9a-f]{7,}$/, 'a shallow clone has no tags');
+  git('tag', 'v0.1.507');
+  assert.equal(CLI.version({ root }), '0.1.507');
+  git('commit', '-q', '--allow-empty', '-m', 'two');
+  assert.match(CLI.version({ root }), /^0\.1\.507-1-g[0-9a-f]{7,}$/);
+});
+
+test('the engine says it is being built, once, and not on stdout', async () => {
+  const cache = tmp();
+  const src = path.join(cache, 'e.swift');
+  fs.writeFileSync(src, '');
+  const said = [];
+  const o = { src, cache, say: (m) => said.push(m), compile: async (_, out) => { assert.equal(said.length, 1, 'before the wait'); fs.writeFileSync(out, ''); return { code: 0 }; } };
+  await A.engineBin(o);
+  await A.engineBin(o);
+  assert.deepEqual(said, ['hackamore: building the Mac engine, once for this version. It can take a minute.']);
+});
