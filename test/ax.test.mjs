@@ -506,6 +506,38 @@ test('batch: a form fill is one call; until is checked on the Mac; it stops at t
   assert.equal(unmet.reply.failed, 'until-not-met');
 });
 
+test('named apps: missing targets are refused before reading or acting on the front app', async () => {
+  for (const app of ['Findre', 'TextEdit']) {
+    const w = world();
+    const read = await U.busHandler({ cmd: 'ls', app }, w.opts);
+    assert.equal(read.exit, 2);
+    const readReply = JSON.parse(read.stdout);
+    assert.equal(readReply.reply.refused, 'app-not-running');
+    assert.equal(readReply.screen, null);
+    assert.match(readReply.reply.message, app === 'Findre' ? /Finder/ : /open_app/);
+    const action = await U.act('type_text', { text: 'wrong app' }, { ...w.opts, app });
+    assert.equal(action.reply.refused, 'app-not-running');
+    const batch = await U.batch([{ action: 'click', input: { element: 'button[Share]' } }], { ...w.opts, app });
+    assert.equal(batch.reply.refused, 'app-not-running');
+    const waiting = await U.batch([{ until: { focus: 'Finder' }, timeout_ms: 0 }], { ...w.opts, app });
+    assert.equal(waiting.reply.refused, 'app-not-running');
+    assert.ok(!w.E.calls.some(([op]) => ['tree', 'type', 'perform', 'click'].includes(op)));
+  }
+  const w = world();
+  const opened = await U.act('open_app', { app: 'TextEdit' }, { ...w.opts, settleMode: 'none' });
+  assert.equal(opened.code, 0);
+  assert.ok(w.E.calls.some(([op]) => op === 'open'));
+  const override = await U.batch([{ app: 'TextEdit', until: { focus: 'Finder' }, timeout_ms: 0 }], { ...w.opts, app: 'Finder' });
+  assert.equal(override.reply.refused, 'app-not-running');
+  const apps = [FINDER, SETTINGS];
+  const stale = world({ apps });
+  await U.look({ ...stale.opts, app: 'System Settings' });
+  apps.pop();
+  const gone = await U.act('press_key', { key: 'return' }, { ...stale.opts, app: 'System Settings' });
+  assert.equal(gone.reply.refused, 'app-not-running');
+  assert.ok(!stale.E.calls.some(([op]) => op === 'key'));
+});
+
 test('wire: enums travel as {$from} and are rebuilt; a diff carries only what changed and rebuilds the same screen', async () => {
   const w = world();
   const a = (await U.look({ ...w.opts })).view;

@@ -569,6 +569,25 @@ export function pickApp(apps, want) {
   return apps.find((a) => (a.bundle || '').toLowerCase() === w) || apps.find((a) => a.name.toLowerCase() === w) || apps.find((a) => a.name.toLowerCase().startsWith(w)) || null;
 }
 
+function missingApp(app, apps, installed) {
+  const distance = (a, b) => {
+    let row = Array.from({ length: b.length + 1 }, (_, i) => i);
+    for (const [i, c] of [...a].entries()) {
+      const next = [i + 1];
+      for (let j = 0; j < b.length; j++) next.push(Math.min(next[j] + 1, row[j + 1] + 1, row[j] + (c === b[j] ? 0 : 1)));
+      row = next;
+    }
+    return row[b.length];
+  };
+  const installedName = installed.find((name) => name.toLowerCase() === String(app).toLowerCase());
+  const nearest = apps.map((a) => ({ name: a.name, d: distance(String(app).toLowerCase(), a.name.toLowerCase()) })).sort((a, b) => a.d - b.d)[0];
+  const command = `hackamore do open_app '${JSON.stringify({ app: installedName || app }).replace(/'/g, "'\\''")}'`;
+  const fix = installedName || !nearest || nearest.d > 2
+    ? `open it with ${command}, then try again`
+    : `use the running app ${JSON.stringify(nearest.name)}, or open the intended app with ${command}`;
+  return { ok: false, refused: 'app-not-running', message: `${app} isn't running. Fix: ${fix}` };
+}
+
 export const promptDecisionsFor = () => loadConfig().prompt_decisions;
 export const secretRulesFor = () => loadConfig().secret_rules;
 // What type_secret may name on the accessibility layer: the plain items and the scoped ones.
@@ -630,7 +649,7 @@ export async function look({ app = null, menus = true, host = 'local', me = null
   const gv = G.ownedVerdict(gm, gateState ? gateState() : G.loadState());
   const gate = { ...gv, idle: gm.idle };
   // The app list changes rarely; the front app is one cheap call every time.
-  if (!cache.apps || now - cache.appsAt > 2000) { cache.apps = await E.req('apps'); cache.appsAt = now; }
+  if (app || !cache.apps || now - cache.appsAt > 2000) { cache.apps = await E.req('apps'); cache.appsAt = now; }
   const frontR = await E.req('front');
   const winsR = await E.req('windows');
   const apps = [...(cache.apps.apps || [])];
@@ -651,8 +670,11 @@ export async function look({ app = null, menus = true, host = 'local', me = null
     const pid = Number(String(spawnSync('/usr/bin/pgrep', ['-x', app], { encoding: 'utf8', timeout: 2000 }).stdout || '').split('\n')[0]);
     if (pid > 0) apps.push({ pid, name: app, accessory: true, windows: [] });
   }
-  const target = pickApp(apps, app) || front;
-  if (app && !pickApp(apps, app)) base.errors.push(`${app} isn't running; showing the frontmost app`);
+  const target = app ? pickApp(apps, app) : front;
+  if (app && !target) {
+    const refusal = missingApp(app, apps, inst);
+    return finish(uiScreen({ ...base, layer: 'ax', ax: { trusted: true, engine: trust.engine }, note: refusal.message }), { elements: [], menuMap: new Map(), target: null, refusal });
+  }
   const prot0 = protection(target);
   const elements = [];
   let dropped = 0, window = null, truncated = false, prot = prot0, menuItems = [], menuMap = new Map();
@@ -817,19 +839,20 @@ export async function act(action, input = {}, opts = {}) {
   const G = await import('./gate.mjs');
   const T0 = Date.now();
   const ms = {};
-  const target = input.app || app;
+  const target = ['open_app', 'activate'].includes(action) ? app : input.app || app;
   const lookOpts = { host, me, eng: E, gateRead, gateState, installed, cache };
   // The screen we act on: the last look if it is this app's and fresh (a batch's previous step, or the ls just
   // before), otherwise a new one. A stale path is caught below and read again.
   const fresh = async () => look({ ...lookOpts, app: target });
   let L = cache.last;
   const front = L ? (await E.req('front')).front : null;
-  const usable = L && Date.now() - L.at < 5000 && L.front?.pid === front?.pid && (!target || pickApp(L.apps, target)?.pid === L.target?.pid);
+  const usable = !target && L && Date.now() - L.at < 5000 && L.front?.pid === front?.pid;
   if (!usable) L = await fresh();
   ms.read = Date.now() - T0;
   const refuse = (refused, message, extra = {}) => ({ code: 2, L, reply: { ok: false, refused, message, ...extra } });
   if (L.view.state.layer === 'none') return refuse('permission-missing', `no accessibility permission on this Mac. Fix: ${PERMISSION_FIX}.`);
-  const reqApp = target ? pickApp(L.apps || [], target) : null;
+  if (L.refusal) return { code: 2, L, reply: L.refusal };
+  const reqApp = pickApp(L.apps || [], input.app || target);
   if ((action === 'open_app' || action === 'activate') && input.app) {
     const p = PROTECTED.find((x) => x.name === input.app || x.match.test(reqApp?.bundle || ''));
     if (p && !p.read) return refuse('app-protected', `${input.app}: ${p.why}`);
@@ -1028,6 +1051,10 @@ export async function batch(steps, opts = {}) {
   const t0 = Date.now();
   const results = [];
   let L = null, code = 0, reply = null;
+  if (opts.app) {
+    L = await look({ ...opts, eng: E });
+    if (L.refusal) return { code: 2, L, reply: { ...L.refusal, steps: results, ms: Date.now() - t0 } };
+  }
   for (const [n, s] of (steps || []).entries()) {
     const ts = Date.now();
     if (s.action) {
@@ -1039,9 +1066,12 @@ export async function batch(steps, opts = {}) {
     }
     if (s.until) {
       const end = Date.now() + (s.timeout_ms ?? 2000);
-      L = L || (await look({ ...opts, eng: E, app: s.app || opts.app }));
+      const target = s.app || opts.app;
+      if (!L || (target && pickApp(L.apps || [], target)?.pid !== L.target?.pid)) L = await look({ ...opts, eng: E, app: target });
+      if (L.refusal) { code = 2; reply = L.refusal; break; }
       const ok = (x) => uiHolds(s.until, x, holds);
-      while (!ok(L) && Date.now() < end) { await sleep(20); L = await look({ ...opts, eng: E, app: s.app || opts.app }); }
+      while (!ok(L) && Date.now() < end) { await sleep(20); L = await look({ ...opts, eng: E, app: target }); if (L.refusal) break; }
+      if (L.refusal) { code = 2; reply = L.refusal; break; }
       if (!ok(L)) {
         code = 1;
         results.push({ n, until: s.until, ok: false, failed: 'until-not-met', ms: Date.now() - ts });
@@ -1170,7 +1200,7 @@ export async function busHandler(a = {}, { me = null, ...ctx } = {}) {
     if (a.cmd === 'windows') { const r = await appWindows(await engine(), a.bundle); return out(r.ok ? 0 : 1, r); }
     if (a.cmd === 'place') { const r = await placeWindows(await engine(), a.bundle, a.windows || []); return out(r.ok ? 0 : 1, r); }
     const common = { app: a.app, idleMin: a.idle || 90, me, host: a.host || me || 'local', ours: a.ours ?? null, ...ctx };
-    if (a.cmd === 'ls') { const L = await look({ ...common, menus: a.menus !== false }); return out(0, { ok: true }, L.view); }
+    if (a.cmd === 'ls') { const L = await look({ ...common, menus: a.menus !== false }); return L.refusal ? out(2, L.refusal) : out(0, { ok: true }, L.view); }
     if (a.cmd === 'do') { const r = await act(a.action, a.input || {}, common); return out(r.code, r.reply, r.L?.view); }
     if (a.cmd === 'batch') { const r = await batch(a.steps || [], common); return out(r.code, r.reply, r.L?.view); }
     return out(2, { ok: false, refused: 'input-invalid', path: '$.cmd', message: 'cmd is ls, do or batch' });
