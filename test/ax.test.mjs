@@ -894,7 +894,7 @@ test('--diff: a window\'s title and place are told however many items it holds',
   for (const n of [150, 151, 160]) {
     const more = Array.from({ length: n - 1 }, (_, k) => ({ p: `w0.${k + 1}`, role: 'AXButton', title: `B${k}`, frame: [40, 40, 40, 20], actions: ['AXPress'] }));
     const read = (title, frame = A, node = {}) => { const [w] = noteWindow('x', { more, title }); return readWith([{ ...w, frame, ...node }]); };
-    const titles = { none: undefined, draft: 'Draft', other: 'Letter' };
+    const titles = { none: null, draft: 'Draft', other: 'Letter' };
     for (const [from, to] of [['none', 'draft'], ['draft', 'none'], ['draft', 'other'], ['draft', 'draft'], ['none', 'none']]) {
       for (const frame of [A, B]) {
         const why = `${n} items, ${from} to ${to}${frame === B ? ', moved' : ''}`;
@@ -902,7 +902,7 @@ test('--diff: a window\'s title and place are told however many items it holds',
         if (from === to && frame === A) { assert.deepEqual(Object.keys(diff).sort(), ['rev', 'same', 'since'], why); continue; }
         assert.equal(diff.same, undefined, why);
         assert.equal(diff.unsure, undefined, why);
-        assert.deepEqual(diff.state.window, { title: titles[to] || null, frame }, why);
+        assert.deepEqual(diff.state.window, { title: titles[to], frame }, why);
         assert.equal(diff.focus, from === to ? undefined : titles[to] || 'Finder', why);
         assert.equal(diff.put, undefined, why);
         assert.match(D.replyText({ diff }), new RegExp(`window: ${titles[to] ? `"${titles[to]}"` : 'no title'}, at ${frame[0]},${frame[1]}, 600 by 400`), why);
@@ -910,7 +910,7 @@ test('--diff: a window\'s title and place are told however many items it holds',
     }
     const seen = await read('Draft');
     for (const [node, why] of [[{ unread: ['AXTitle'] }, /the window's title/], [{ unchecked: ['AXTitle'] }, /too slow to check/]]) {
-      const blind = await read(undefined, A, node), moved = await read(undefined, B, node);
+      const blind = await read(null, A, node), moved = await read(null, B, node);
       for (const [a, b] of [[seen, blind], [blind, seen]]) {
         const { diff } = U.screenChanges(a, b);
         assert.match(diff.unsure, why, `${n} items`);
