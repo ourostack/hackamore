@@ -704,6 +704,7 @@ export function applyDiff(prev, d) {
 // The parts of the screen's `window` a read can miss, and the actions that are offered only for what the elements are.
 const WINDOW_PARTS = { title: ['AXTitle'], frame: ['AXPosition', 'AXSize'] };
 const ELEMENT_ACTIONS = ['click', 'set_value', 'perform', 'scroll'];
+const NO_ELEMENTS = 'this window exposes no accessibility elements (canvas or Electron?): try --layer pixels';
 const MENUS_SLOW = 'menus: the app was too slow to check every item';
 // Why a change could be there without this screen showing it, or null when nothing on it goes unread.
 function unreadPart(view) {
@@ -809,22 +810,43 @@ export function screenChanges(held, next) {
   const failed = (v, what) => (v.context?.errors || []).some((e) => e.startsWith(`${what}:`));
   const noAnswer = (what) => failed(held, what) || failed(next, what);
   const windowMissed = new Set([held, next].flatMap((v) => v.context?.window_unread || []));
-  if (windowMissed.has('title')) { delete d.focus; delete d.path; }
+  const forget = (k) => { drop('state', k); if (d.state_del) d.state_del = d.state_del.filter((x) => x !== k); };
+  if (windowMissed.has('title')) {
+    delete d.focus; delete d.path;
+    // a pane is protected by its title; an app that is never read is protected whatever its windows say
+    if (![held, next].some((v) => v.state?.protected?.read === false)) forget('protected');
+  }
+  if (windowMissed.has('all') || (missable.has('*') && [held, next].every((v) => [undefined, NO_ELEMENTS].includes(v.state?.note)))) forget('note');
   if (windowMissed.has('all')) {
-    drop('state', 'window'); drop('state', 'note');
+    drop('state', 'window');
     const app = ({ hidden: _h, ...x } = {}) => x;
     if (noAnswer('tree') && eq(app(held.state?.app), app(next.state?.app))) drop('state', 'app');
-    if (d.state_del) d.state_del = d.state_del.filter((k) => k !== 'note');
   } else if (windowMissed.size && d.state?.window) {
     const [a, b] = [held, next].map((v) => v.state?.window && Object.fromEntries(Object.entries(v.state.window).filter(([k]) => !windowMissed.has(k))));
     if (eq(a, b)) drop('state', 'window'); else d.state.window = b;
   }
-  if (noAnswer('windows')) { drop('state', 'alerts'); drop('state', 'accessory'); if (d.state_del) d.state_del = d.state_del.filter((k) => k !== 'accessory'); }
+  if (noAnswer('windows')) { drop('state', 'alerts'); forget('accessory'); }
   if (d.state_del) { d.state_del = d.state_del.filter((k) => !['menus', 'unshown_text', 'dates'].includes(k)); if (!d.state_del.length) delete d.state_del; }
   // told elsewhere (menus; the elements themselves), or not known in one of the reads
   const untold = new Set(['menu', ...(partial ? ELEMENT_ACTIONS : []), ...(noAnswer('apps') || noAnswer('front') ? ['activate'] : [])]);
   const named = (v) => (v.actions || []).map((a) => a.name).filter((n) => !untold.has(n));
-  if (d.actions_put) { d.actions_put = d.actions_put.filter((a) => !untold.has(a.name)); if (!d.actions_put.length) delete d.actions_put; }
+  // An action names its window, the elements it takes and the apps it can go to. What one of the reads missed of those is
+  // left out of the comparison, and out of an action that is told because something else in it changed.
+  const unseenApps = new Set(noAnswer('windows') ? [held, next].flatMap((v) => (v.state?.accessory || []).map((a) => a.app)) : []);
+  const seenApps = (names) => names.filter((n) => !unseenApps.has(n));
+  const known = (a) => {
+    if (a.name === 'open_app') return a; // the installed apps, whatever the windows say
+    const { element, app, ...properties } = a.input?.properties || {};
+    if (element && !missable.size) properties.element = element;
+    if (app && !noAnswer('apps')) properties.app = app.enum ? { ...app, enum: seenApps(app.enum) } : app;
+    const { from, ...rest } = a;
+    return { ...rest, ...(windowMissed.has('title') && a.name !== 'activate' ? {} : { from }), input: { ...a.input, properties } };
+  };
+  if (d.actions_put) {
+    const old = new Map((held.actions || []).map((a) => [a.name, a]));
+    d.actions_put = d.actions_put.filter((a) => !untold.has(a.name)).map((a) => (old.has(a.name) ? known(a) : a)).filter((a) => !old.has(a.name) || !eq(a, known(old.get(a.name))));
+    if (!d.actions_put.length) delete d.actions_put;
+  }
   if (eq(named(held), named(next))) delete d.actions_order;
   if (!noMenus && !eq(was, now)) {
     const added = now.filter((m) => !was.includes(m)), gone = was.filter((m) => !now.includes(m));
@@ -841,7 +863,7 @@ export function screenChanges(held, next) {
   if (pp?.active !== np?.active) context.person = np ?? null;
   for (const k of new Set([...Object.keys(before), ...Object.keys(after)])) if (!eq(before[k], after[k])) context[k] = after[k] ?? null;
 
-  if (noAnswer('apps')) delete context.running;
+  if (noAnswer('apps') || (context.running && eq(...[held, next].map((v) => seenApps(v.context?.running || []))))) delete context.running;
   if (noAnswer('front')) delete context.front;
 
   const now1 = unreadPart(next), then = unreadPart(held);
@@ -1093,7 +1115,7 @@ export async function look({ app = null, menus = true, host = 'local', me = null
   elements.forEach((e, i) => { e.i = i; });
   const note = prot && !prot.read ? `not read: ${prot.why}`
     : !window && target ? `${target.name} has no window on this screen (none open, minimized, or on another Space): open one with menu/press_key, or activate it`
-      : !elements.length ? 'this window exposes no accessibility elements (canvas or Electron?): try --layer pixels' : null;
+      : !elements.length ? NO_ELEMENTS : null;
   const view = uiScreen({ ...base, layer: 'ax', target, window, alerts, elements, dropped, menus: menuItems, prot, truncated, note, unshown: exact ? unshown : null, unread, cutShort, menusRead, dates, notGiven, hidden, slow, mayMiss, windowUnread, ax: { trusted: true, engine: trust.engine, screen_capture: Boolean(trust.screen_capture) } });
   // The screen's identity (front app, window, alerts), without the elements, values and frames, which can keep
   // streaming (a folder filling in, a window animating) long after the action has landed.

@@ -925,6 +925,72 @@ test('--diff: a window\'s title and place are told however many items it holds',
   }
 });
 
+test('--diff: a title or window that went unread changes nothing it leads to: actions, protection and notes', async () => {
+  const A = [0, 0, 600, 400], B = [30, 20, 600, 400], MAIL = { pid: 505, name: 'Mail', bundle: 'com.apple.mail' };
+  const noAnswer = { ok: false, error: 'timeout', windows: [] };
+  const names = (diff) => (diff.actions_put || []).map((a) => a.name);
+  for (const [app, title, why] of [[FINDER, 'Draft', 'Finder'], [SETTINGS, 'Privacy & Security', 'a protected page']]) {
+    for (const n of [20, 150, 151, 160]) {
+      const more = Array.from({ length: n - 1 }, (_, k) => ({ p: `w0.${k + 1}`, role: 'AXButton', title: `B${k}`, frame: [40, 40, 40, 20], actions: ['AXPress'] }));
+      const read = async ({ title: t = title, frame = A, node = {}, text = 'x', tree, windows, apps = [], onScreen = [] } = {}) => {
+        const [w] = noteWindow(text, { more, title: t });
+        const o = world({ front: app, apps: [FINDER, VAULT, SETTINGS, ...apps], windows: onScreen, trees: { [app.pid]: [{ ...w, frame, ...node }] } });
+        const req = o.E.req, answers = { tree, windows };
+        o.E.req = async (op, q) => { const x = await req(op, q); return answers[op] ? { ...x, ...answers[op] } : x; };
+        return U.pack((await U.look({ ...o.opts, cache: Object.assign(U.newCache(), { secrets: ['demo'] }), menuAgeMs: 0 })).view);
+      };
+      const bare = { title: undefined, frame: undefined, children: [] };
+      const seen = await read();
+      const quiet = (diff, what) => {
+        const told = JSON.stringify(diff).slice(0, 900);
+        assert.deepEqual([diff.same, diff.focus, diff.path, diff.actions_put, diff.actions_order, diff.context], Array(6).fill(undefined), `${what}: ${told}`);
+        for (const k of ['note', 'protected', 'app']) assert.ok(!(k in (diff.state || {})) && !(diff.state_del || []).includes(k), `${what}, ${k}: ${told}`);
+        assert.ok(diff.unsure, what);
+        assert.doesNotMatch(D.replyText({ diff }), /also changed/, what);
+      };
+      const missed = { 'title unread': { title: null, node: { unread: ['AXTitle'] } }, 'title too slow': { title: null, node: { unchecked: ['AXTitle'] } }, 'everything unread': { node: { ...bare, unread: ['everything'] } }, 'everything too slow': { node: { ...bare, unchecked: ['everything'] } }, 'windows unread': { tree: { windows: [], unread: ["the app's windows"] } }, 'a timeout': { tree: noAnswer } };
+      for (const [kind, how] of Object.entries(missed)) {
+        const blind = await read(how);
+        for (const [from, to, way] of [[seen, blind, 'now'], [blind, seen, 'earlier']]) {
+          const { diff } = U.screenChanges(from, to);
+          quiet(diff, `${why}, ${n} items, ${kind} ${way}`);
+          assert.equal(diff.state, undefined, `${why}, ${n} items, ${kind} ${way}`);
+        }
+        const opened = await read({ ...how, apps: [MAIL] });
+        for (const [from, to] of [[seen, opened], [blind, await read({ apps: [MAIL] })]]) {
+          const { diff } = U.screenChanges(from, to);
+          assert.ok(diff.unsure);
+          const activate = diff.actions_put.find((a) => a.name === 'activate');
+          assert.ok(activate.input.properties.app.enum.includes('Mail'), `${why}, ${n} items, ${kind}: a new app to switch to is still told`);
+          for (const a of diff.actions_put.filter((x) => x.name !== 'activate')) assert.ok(!('from' in a) && a.input.properties.app.enum.includes('Mail'), `${why}, ${n} items, ${kind}: ${a.name} is told for the new app, without the window it couldn't name`);
+        }
+        if (!/^title/.test(kind)) continue;
+        const moved = await read({ ...how, frame: B }), typed = await read({ ...how, text: 'milk' });
+        for (const [from, to, frame] of [[seen, moved, B], [moved, seen, A]]) {
+          const { diff } = U.screenChanges(from, to);
+          quiet(diff, `${why}, ${n} items, ${kind}, moved`);
+          assert.deepEqual(diff.state, { window: { frame } }, `${why}, ${n} items, ${kind}: the move is still told`);
+        }
+        const { diff } = U.screenChanges(seen, typed);
+        quiet(diff, `${why}, ${n} items, ${kind}, typed`);
+        assert.deepEqual(diff.put.map((e) => e.value), ['milk'], `${why}, ${n} items, ${kind}: the new value is still told`);
+      }
+      const drive = [{ pid: 606, owner: 'OneDrive', title: 'Set up', frame: [0, 0, 400, 300], layer: 0 }];
+      const [withDrive, listless] = [await read({ onScreen: drive }), await read({ onScreen: drive, windows: noAnswer })];
+      for (const [from, to] of [[withDrive, listless], [listless, withDrive]]) quiet(U.screenChanges(from, to).diff, `${why}, ${n} items: a menu-bar app's window went unread`);
+
+      const other = await read({ title: app === SETTINGS ? 'Appearance' : 'Letter' });
+      for (const [from, to] of [[seen, other], [other, seen]]) {
+        const { diff } = U.screenChanges(from, to);
+        assert.equal(diff.unsure, undefined);
+        assert.equal(diff.focus, to.focus, `${why}, ${n} items: a real new title is told`);
+        assert.ok(names(diff).includes('type_text'));
+        if (app === SETTINGS) assert.ok(to === seen ? /Privacy/.test(diff.state.protected.why) : diff.state_del.includes('protected'), `${n} items: entering or leaving a protected page is told`);
+      }
+    }
+  }
+});
+
 test('--diff: windows that could not be read are not called closed', async () => {
   const was = await readWith(noteWindow('x'));
   for (const tree of [{ windows: [], unread: ["the app's windows"] }, { ok: false, error: 'timeout', windows: [] }]) {
