@@ -1,0 +1,2 @@
+# git archive (GitHub's source downloads) writes the commit and release into this file, for hackamore --version
+src/built-from.json export-subst

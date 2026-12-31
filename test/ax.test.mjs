@@ -124,6 +124,74 @@ test('prune: drops hidden, zero-size and scrolled-out nodes; labels rows by thei
   assert.equal(pw.value, undefined, 'a password field never carries a value');
 });
 
+test('prune: a value keeps its line breaks; labels and refs stay on one line', () => {
+  const area = (value, desc) => ({ p: 'w0.0', role: 'AXTextArea', desc, value, frame: [0, 0, 200, 100] });
+  const read = (n) => U.prune([{ p: 'w0', role: 'AXWindow', title: 'Note', frame: [0, 0, 400, 400], children: [n] }]).elements[0];
+  const e = read(area('Shopping list\nmilk', 'First\nnote'));
+  assert.equal(e.value, 'Shopping list\nmilk');
+  assert.equal(e.label, 'First note');
+  assert.match(e.ref, /textarea\[First note\]$/);
+  assert.equal(read(area('a\r\nb\u2028c  \t d', 'x')).value, 'a\nb\nc d');
+});
+
+test('prune: a value shows each line break, first and last too; an empty field has none', () => {
+  const read = (raw, role = 'AXTextArea') => {
+    const t = raw.trim();
+    const n = { p: 'w0.0', role, desc: 'Note', frame: [0, 0, 200, 100], ...(t ? { value: t } : {}), ...(t === raw ? {} : { whole: { value: { text: raw, chars: raw.length } } }) };
+    return U.prune([{ p: 'w0', role: 'AXWindow', frame: [0, 0, 400, 400], children: [n] }]).elements[0];
+  };
+  for (const v of ['a\nb', 'a\n', '\na', '\n', '\n\n', 'a\n\nb\n']) assert.equal(read(v).value, v, JSON.stringify(v));
+  assert.equal(read('milk\r\n').value, 'milk\n');
+  assert.ok(!('value' in read('')), 'empty');
+  assert.ok(!('value' in read('  ')), 'spaces only, as before');
+  assert.equal(read(' milk  and   eggs ').value, 'milk and eggs', 'one line, as before');
+  assert.equal(read('y'.repeat(130)).value, `${'y'.repeat(119)}…`);
+});
+
+const spread = (n, last) => [...Array.from({ length: n }, (_, k) => `line ${k}`), last].join('\n\n\n\n'); // twelve lines: under 120 on one line, over it with these breaks
+const paper = (value, more = []) => [{ p: 'w0', role: 'AXWindow', title: 'Paper', frame: [0, 0, 600, 400], children: [{ p: 'w0.0', role: 'AXTextArea', desc: 'Note', value, frame: [0, 0, 500, 200] }, ...more] }];
+
+test('until: line breaks never push a text out of reach, and a journey saved before values kept them still passes', async () => {
+  const at = async (value) => { const w = world(); w.E.state.trees[FINDER.pid] = paper(value); return U.look({ ...w.opts }); };
+  const long = await at(spread(12, 'DONE'));
+  assert.equal(long.view.state.elements[0].value.length, 120);
+  assert.ok(!long.view.state.elements[0].value.includes('DONE'), 'cut before the word');
+  assert.equal(U.uiHolds({ $contains: 'DONE' }, long, R.holds), true);
+  assert.equal(U.uiHolds({ $contains: 'NEVER' }, long, R.holds), false);
+  assert.ok(!JSON.stringify(long.view).includes('"flat"'), 'the one-line form is not part of the screen');
+
+  const note = await at('Shopping list\nmilk');
+  for (const path of ['@Note.value', 'state.elements.0.value']) {
+    assert.equal(U.uiHolds({ [path]: 'Shopping list milk' }, note, R.holds), true, `${path} as saved before`);
+    assert.equal(U.uiHolds({ [path]: 'Shopping list\nmilk' }, note, R.holds), true, `${path} with its line break`);
+    assert.equal(U.uiHolds({ [path]: 'Shopping list  milk' }, note, R.holds), false);
+    assert.equal(U.uiHolds({ [path]: 'Shopping list\nmilk' }, await at('Shopping list milk'), R.holds), false, 'a line break is not claimed where there is none');
+  }
+  assert.equal(U.uiHolds({ 'state.elements.0.value': 'Shopping list milk', 'state.window.title': 'Paper' }, note, R.holds), true);
+  assert.equal(U.uiHolds({ 'state.elements.0.value': 'Shopping list milk', 'state.window.title': 'Other' }, note, R.holds), false);
+});
+
+test('type_secret: a scoped rule finds its words however many line breaks come before them, and refuses truthfully', async () => {
+  const type = async (text) => {
+    const w = world();
+    w.E.state.trees[FINDER.pid] = paper('x', [
+      { p: 'w0.1', role: 'AXStaticText', title: 'Message', value: text, frame: [0, 200, 500, 100] },
+      { p: 'w0.2', role: 'AXTextField', subrole: 'AXSecureTextField', secure: true, desc: 'Password', frame: [0, 300, 200, 20] }]);
+    w.opts.cache.secrets = ['vault-pw'];
+    const rule = { item: 'vault-pw', service: 'svc', account: 'acct', app: '^com\\.apple\\.finder$', text: 'enter the password', window: null, why: 'scoped' };
+    const asked = [];
+    const r = await U.act('type_secret', { keychain_item: 'vault-pw', element: 'securetextfield[Password]' }, { ...w.opts, secretRules: [rule], secret: async (k) => { asked.push(k); return 's3cret'; } });
+    return { r, asked };
+  };
+  const said = await type(spread(12, 'enter the password'));
+  assert.equal(said.r.code, 0, JSON.stringify(said.r.reply));
+  assert.deepEqual(said.asked, ['vault-pw']);
+  const absent = await type(spread(12, 'choose a name'));
+  assert.equal(absent.r.reply.refused, 'app-protected');
+  assert.match(absent.r.reply.message, /doesn't say it in the part that is checked/);
+  assert.deepEqual(absent.asked, []);
+});
+
 test('prune: a ref grows a parent segment only when the last segment is ambiguous', () => {
   const w = [{ p: 'w0', role: 'AXWindow', title: 'W', frame: [0, 0, 500, 500], children: [
     { p: 'w0.0', role: 'AXToolbar', frame: [0, 0, 500, 40], children: [{ p: 'w0.0.0', role: 'AXButton', desc: 'Add', actions: ['AXPress'], frame: [0, 0, 20, 20] }] },
@@ -359,6 +427,8 @@ test('secretRuleVerdict: needs the app in front, no alert on top, a password fie
   const state = { app: { name: 'Setup Assistant', bundle: 'com.apple.SetupAssistant', front: true }, window: { title: null }, alerts: [], elements: [{ role: 'statictext', label: 'To set up iCloud, enter the password for “a@b.c”' }, { role: 'securetextfield', label: 'Password' }] };
   const field = { role: 'securetextfield' };
   assert.equal(U.secretRuleVerdict(rule, state, field), null);
+  const broken = state.elements.map((e) => (e.role === 'statictext' ? { ...e, label: 'Message', value: e.label.replace(/ /g, '\n') } : e));
+  assert.equal(U.secretRuleVerdict(rule, { ...state, elements: broken }, field), null, 'a line break inside the words is a space to the rule');
   assert.match(U.secretRuleVerdict(rule, { ...state, app: { ...state.app, front: false } }, field), /in front/);
   assert.match(U.secretRuleVerdict(rule, { ...state, alerts: [{ owner: 'UserNotificationCenter' }] }, field), /alert/);
   assert.match(U.secretRuleVerdict(rule, state, { role: 'textfield' }), /password field/);

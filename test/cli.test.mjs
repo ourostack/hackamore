@@ -4,7 +4,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import net from 'node:net';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -13,6 +14,90 @@ const { validate, holds } = await import(path.join(ROOT, 'src/validate.mjs'));
 const A = await import(path.join(ROOT, 'src/ax.mjs'));
 const CLI = await import(path.join(ROOT, 'src/cli.mjs'));
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'hackamore-cli-'));
+
+test('doctor: an installed agent without its grant is not ready, even when this shell can drive', () => {
+  const r = CLI.readiness({ ax: true, agent: { running: true, ax: false } });
+  assert.equal(r.ok, false);
+  assert.match(r.next[0], /works from this shell.*Ouro Reins Agent.*Accessibility: hackamore agent grant --person-here/);
+  assert.deepEqual(CLI.readiness({ ax: true, agent: { running: true, ax: true } }), { ok: true, next: [] });
+  assert.equal(CLI.readiness({ ax: true, agent: { running: false, ax: null } }).ok, true, 'no agent: the shell\'s own grant is enough');
+  assert.match(CLI.readiness({ ax: false, agent: { running: false, ax: null } }).next[0], /^hackamore agent install/);
+});
+
+test('doctor: reads the installed agent\'s own grant, not this shell\'s', async () => {
+  const home = tmp();
+  fs.writeFileSync(path.join(home, A.XRAY_MARKER), 'ok');
+  const stub = path.join(home, 'engine.cjs');
+  fs.writeFileSync(stub, "#!/usr/bin/env node\nrequire('readline').createInterface({ input: process.stdin }).on('line', (l) => console.log(JSON.stringify({ id: JSON.parse(l).id, ok: true, ax: true })));\n", { mode: 0o755 });
+  let granted = false;
+  const agent = net.createServer((c) => { c.on('error', () => {}); c.on('data', (d) => { for (const l of String(d).split('\n').filter(Boolean)) c.write(`${JSON.stringify({ id: JSON.parse(l).id, ok: true, ax: granted, pid: 1 })}\n`); }); });
+  await new Promise((done) => agent.listen(path.join(home, 'agent.sock'), done));
+  const doctor = () => new Promise((done) => {
+    const c = spawn(process.execPath, [path.join(ROOT, 'bin/hackamore.mjs'), 'doctor', '--json'], { env: { ...process.env, HOME: home, HACKAMORE_CACHE: home, HACKAMORE_ENGINE_STUB: stub } });
+    let out = '', err = '';
+    c.stdout.on('data', (d) => { out += d; }); c.stderr.on('data', (d) => { err += d; });
+    c.on('close', (code) => { assert.ok(out, err); done({ code, r: JSON.parse(out) }); });
+  });
+  try {
+    const no = await doctor();
+    assert.equal(no.code, 1);
+    assert.deepEqual([no.r.ok, no.r.accessibility, no.r.agent.running, no.r.agent.accessibility], [false, true, true, false]);
+    assert.match(no.r.next[0], /installed agent has no Accessibility grant/);
+    granted = true;
+    const yes = await doctor();
+    assert.deepEqual([yes.code, yes.r.ok, yes.r.agent.accessibility, yes.r.next], [0, true, true, []]);
+  } finally { agent.close(); }
+});
+
+test('--version: one commit as a clone, a source archive, an install from git and a published package, and never another release\'s number', () => {
+  const base = tmp(), root = path.join(base, 'clone');
+  const sh = (cmd, args, cwd = base) => { const r = spawnSync(cmd, args, { cwd, encoding: 'utf8' }); assert.equal(r.status, 0, `${cmd} ${args.join(' ')}: ${r.stderr}`); return r.stdout.trim(); };
+  const git = (...a) => sh('git', ['-C', root, '-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', ...a]);
+  fs.mkdirSync(path.join(root, 'src'), { recursive: true });
+  for (const f of ['.gitattributes', 'src/built-from.json']) fs.copyFileSync(path.join(ROOT, f), path.join(root, f));
+  const pkg = (dir, v) => fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: '@ouro.bot/hackamore', version: v }));
+  pkg(root, '0.1.0');
+  git('init', '-q'); git('add', '.'); git('commit', '-q', '-m', 'one');
+  const archive = (name) => { const d = path.join(base, name); fs.mkdirSync(d); sh('git', ['-C', root, 'archive', '-o', path.join(base, `${name}.tar`), 'HEAD']); sh('tar', ['-xf', path.join(base, `${name}.tar`), '-C', d]); return CLI.version({ root: d }); };
+  const one = git('rev-parse', 'HEAD');
+  assert.match(CLI.version({ root }), new RegExp(`^commit ${one.slice(0, 7)}.*no release tags`), 'a clone without tags');
+  assert.match(archive('untagged'), new RegExp(`^commit ${one.slice(0, 12)} `));
+  git('tag', 'v0.1.507');
+  assert.equal(CLI.version({ root }), '0.1.507');
+  assert.equal(archive('tagged'), '0.1.507');
+  git('commit', '-q', '--allow-empty', '-m', 'two');
+  const sha = git('rev-parse', 'HEAD'), after = new RegExp(`^0\\.1\\.507-1-g${sha.slice(0, 7)}`);
+  assert.match(CLI.version({ root }), after);
+  assert.match(archive('later'), after);
+
+  const app = path.join(base, 'app');
+  fs.mkdirSync(app);
+  fs.writeFileSync(path.join(app, 'package.json'), '{"name":"consumer","private":true}');
+  sh('npm', ['install', '--ignore-scripts', '--no-audit', '--no-fund', `git+file://${root}#${sha}`], app);
+  const installed = path.join(app, 'node_modules/@ouro.bot/hackamore');
+  assert.ok(!fs.existsSync(path.join(installed, '.git')));
+  assert.match(CLI.version({ root: installed }), new RegExp(`^commit ${sha.slice(0, 12)} `), 'npm recorded the commit');
+
+  const lock = path.join(app, 'node_modules/.package-lock.json');
+  const resolved = (from) => fs.writeFileSync(lock, JSON.stringify({ packages: { 'node_modules/@ouro.bot/hackamore': { resolved: from } } }));
+  resolved('https://registry.npmjs.org/@ouro.bot/hackamore/-/hackamore-0.1.0.tgz');
+  assert.equal(CLI.version({ root: installed }), '0.1.0', 'npm published this very number');
+  resolved('file:../hackamore-0.1.0.tgz');
+  assert.match(CLI.version({ root: installed }), /^unknown \(/, 'a copy that records nothing says so');
+  pkg(installed, '0.1.508');
+  assert.equal(CLI.version({ root: installed }), '0.1.508', 'a published package has its own number');
+});
+
+test('the engine says it is being built, once, and not on stdout', async () => {
+  const cache = tmp();
+  const src = path.join(cache, 'e.swift');
+  fs.writeFileSync(src, '');
+  const said = [];
+  const o = { src, cache, say: (m) => said.push(m), compile: async (_, out) => { assert.equal(said.length, 1, 'before the wait'); fs.writeFileSync(out, ''); return { code: 0 }; } };
+  await A.engineBin(o);
+  await A.engineBin(o);
+  assert.deepEqual(said, ['hackamore: building the Mac engine, once for this version. It can take a minute.']);
+});
 
 test('config: only well-formed entries count, and inline JSON wins over the file', () => {
   const c = normalize({ protected: [{ match: '^com\\.x', name: 'X' }, { name: 'no match' }, null], secrets: ['a', 7], prompt_decisions: [{ prompt: 'p', button: 'Allow' }, { prompt: 'q' }], clients: ['t'] });

@@ -57,12 +57,13 @@ export function stubEngineBin({ env = process.env, home = os.homedir() } = {}) {
   return stub;
 }
 
-export async function engineBin({ src = path.join(HERE, '..', 'swift', 'ax-engine.swift'), cache = CACHE, compile = compileSwift } = {}) {
+export async function engineBin({ src = path.join(HERE, '..', 'swift', 'ax-engine.swift'), cache = CACHE, compile = compileSwift, say = console.error } = {}) {
   const h = createHash('sha256').update(fs.readFileSync(src)).digest('hex').slice(0, 12);
   const bin = path.join(cache, `ax-engine-${h}`);
   if (fs.existsSync(bin)) return bin;
   fs.mkdirSync(cache, { recursive: true, mode: 0o700 });
   const tmp = `${bin}.new-${process.pid}`;
+  say('hackamore: building the Mac engine, once for this version. It can take a minute.');
   const r = await compile(src, tmp);
   if (r.code !== 0) throw new Error(`ax-engine did not compile: ${String(r.stderr || '').slice(0, 400)}`);
   fs.renameSync(tmp, bin);
@@ -229,6 +230,15 @@ const NAMED_LANDMARK = new Set(['group', 'scrollarea', 'splitgroup', 'list', 'ta
 const PRESSY = ['AXPress', 'AXConfirm', 'AXPick', 'AXOpen'];
 
 const clean = (s, max = 60) => { if (s == null) return null; const t = String(s).replace(/\s+/g, ' ').trim(); return t ? (t.length > max ? `${t.slice(0, max - 1)}…` : t) : null; };
+// A value keeps its line breaks, wherever they are, so an agent can check the text it wrote. One-line values are as clean
+// has them. A field holding only line breaks reads as those; an empty one has no value.
+function valueOf(n, editable, max = 120) {
+  if (n.value == null && !editable) return null;
+  const t = String(rawText(n, 'value') ?? '').replace(/\r\n?|[\u2028\u2029]/g, '\n');
+  if (!t.includes('\n')) return clean(n.value, max);
+  const v = t.replace(/[^\S\n]+/g, ' ').replace(/^ +| +$/g, '');
+  return v.length > max ? `${v.slice(0, max - 1)}…` : v;
+}
 function textOf(n, depth = 0) {
   if (!n || depth > 3) return null;
   for (const k of n.children || []) {
@@ -257,6 +267,9 @@ export function textsOf(nodes, out = []) {
   }
   return out;
 }
+// A node's text as the app has it, breaks and end spaces included. The engine sends title, desc, value, help and
+// placeholder trimmed and cut, and adds `whole` where that isn't the text exactly; `…` stands for what is past 300.
+export const rawText = (n, k) => { const w = n.whole?.[k]; return w ? w.text + (w.hash ? '…' : '') : n[k] ?? null; };
 const seg = (role, label) => (label ? `${role}[${label.replace(/[[\]]/g, '')}]` : role);
 const intersects = (a, b) => !a || !b || (a[0] < b[0] + b[2] && a[0] + a[2] > b[0] && a[1] < b[1] + b[3] && a[1] + a[3] > b[1]);
 const center = (f) => [f[0] + f[2] / 2, f[1] + f[3] / 2];
@@ -294,8 +307,14 @@ export function prune(windows, { pid = 0, max = MAX_ELEMENTS, scope = '' } = {})
       if (role === 'securetextfield') can.push('type_secret');
       const e = { role, label: label || null, full: full.join(' > '), at: { pid, p: n.p } };
       // a text's value is its label, unless it's named apart from what it shows (Calculator's display: "Edit field")
-      if (n.value != null && (!TEXTY.has(role) || (label && clean(n.value) !== label && !EDITABLE.has(role))) && role !== 'row') e.value = clean(n.value, 120);
-      else if (n.value != null && (role === 'textfield' || role === 'textarea' || role === 'searchfield' || role === 'combobox')) e.value = clean(n.value, 120);
+      const field = role === 'textfield' || role === 'textarea' || role === 'searchfield' || role === 'combobox';
+      if (field || (n.value != null && (!TEXTY.has(role) || (label && clean(n.value) !== label && !EDITABLE.has(role))) && role !== 'row')) {
+        const v = n.secure || n.subrole === 'AXSecureTextField' ? clean(n.value, 120) : valueOf(n, field);
+        if (v != null) e.value = v;
+        // the same text on one line, cut after its breaks are gone: what waits and secret rules match, so breaks never push words past the cut
+        const flat = clean(n.value, 120);
+        if (v != null && flat != null && flat !== v) e.flat = flat;
+      }
       if (n.enabled === false) e.enabled = false;
       if (n.focused) e.focused = true;
       if (n.selected) e.selected = true;
@@ -361,7 +380,7 @@ export function findElement(elements, want) {
 
 const obj = (properties = {}, required = []) => ({ type: 'object', properties, required, additionalProperties: false });
 export const KEY_PATTERN = '^((cmd|command|shift|alt|option|opt|ctrl|control|fn)\\+)*([a-z0-9]|return|enter|tab|space|delete|backspace|escape|esc|forwarddelete|home|end|pageup|pagedown|left|right|up|down|f[1-9]|f1[0-2]|[-=\\[\\];\',./`\\\\])$';
-const publicEl = ({ at: _a, full: _f, ...e }) => e;
+const publicEl = ({ at: _a, full: _f, flat: _l, ...e }) => e;
 
 export function uiScreen({ host, layer = 'ax', front = null, target = null, window = null, alerts = [], elements = [], dropped = 0, menus = [], apps = [], installed = [], gate = null, ax = null, prot = null, secrets = [], truncated = false, ms = null, errors = [], now = Date.now(), note = null, accessory = [] }) {
   const pub = elements.map(publicEl);
@@ -561,8 +580,8 @@ export const pixelSecretsFor = () => { const c = loadConfig(); return c.secrets.
 // May a scoped secret be typed here? null when it may, otherwise the reason it may not. Pure: `state` is a screen's
 // `state` (src/ax.mjs uiScreen), `el` the field named. The dialog must be in front, nothing else may be asking for
 // attention on top of it, the field must be a password field, the app must be the rule's app, and the dialog must say
-// what the rule expects.
-export function secretRuleVerdict(rule, state, el) {
+// what the rule expects. `elements` are the screen's own, with each text on one line (`flat`), which is what a rule matches.
+export function secretRuleVerdict(rule, state, el, elements = state?.elements) {
   const app = state?.app;
   if (!app || !new RegExp(rule.app, 'i').test(app.bundle || '')) return `${rule.item} is scoped to one dialog, and ${app?.name || 'this app'} isn't it`;
   if (!app.front) return `${rule.item} is typed only into ${app.name} while it is in front`;
@@ -571,11 +590,12 @@ export function secretRuleVerdict(rule, state, el) {
   if (!el || el.role !== 'securetextfield' || el.alert) return `${rule.item} is typed only into a password field of that dialog`;
   if (rule.window && !new RegExp(rule.window, 'i').test(state.window?.title || '')) return `${rule.item} is scoped to a window titled like ${rule.window}`;
   const re = new RegExp(rule.text, 'i');
-  const said = [state.window?.title, ...(state.elements || []).filter((e) => ['statictext', 'heading'].includes(e.role)).flatMap((e) => [e.label, e.value])].filter(Boolean);
-  if (!said.some((t) => re.test(String(t)))) return `${rule.item} is scoped to a dialog that says "${rule.text}", and this one doesn't`;
+  const said = [state.window?.title, ...(elements || []).filter((e) => ['statictext', 'heading'].includes(e.role)).flatMap((e) => [e.label, e.flat ?? clean(e.value, 120)])].filter(Boolean);
+  if (!said.some((t) => re.test(String(t)))) return `${rule.item} is scoped to a dialog that says "${rule.text}", and this one doesn't say it in the part that is checked: its title and the start of each text and heading`;
   return null;
 }
 
+export const GRANT_STEP = 'a person turns on "Ouro Reins Agent" in System Settings > Privacy & Security > Accessibility: hackamore agent grant --person-here';
 export const PERMISSION_FIX = 'once per Mac, a person turns on "Ouro Reins Agent" in System Settings > Privacy & Security > Accessibility (and Screen & System Audio Recording for its pixel layer); `hackamore agent grant --person-here` raises the macOS dialog that opens that page. macOS asks for the Mac\'s password there, which agents never type, and agents never flip this setting themselves';
 
 // Per-process warm state: a resident process keeps it between requests, which is most of why a call is fast.
@@ -854,7 +874,7 @@ export async function act(action, input = {}, opts = {}) {
     const pinned = secretAccountRefusal(input.keychain_item, input.keychain_account, rules);
     if (pinned) return refuse('input-invalid', `$.keychain_account: ${pinned}`, { path: '$.keychain_account' });
     const rule = rules.find((r) => r.item === input.keychain_item);
-    const why = rule ? secretRuleVerdict(rule, L.view.state, el) : null;
+    const why = rule ? secretRuleVerdict(rule, L.view.state, el, L.elements) : null;
     if (why) return refuse('app-protected', why);
   }
   if (action === 'type_text' && el?.role === 'securetextfield') return refuse('input-invalid', '$.element: a password field takes type_secret (a Keychain item name), never text', { path: '$.element' });
@@ -972,7 +992,8 @@ export async function act(action, input = {}, opts = {}) {
 
 // A batch step's `until`: Reins' dotted paths into the screen, plus `@<element>.<field>` (`@<element>` alone: it's
 // on the screen), which names an element the way `element` does (ref, label or #index), so a condition survives
-// the indexes moving as a screen fills in.
+// the indexes moving as a screen fills in. A value with line breaks matches as it is, or with each break written as a
+// space: journeys saved before values kept their breaks have it that way.
 export function uiHolds(until, L, holds) {
   if (!until) return true;
   const plain = {};
@@ -982,7 +1003,7 @@ export function uiHolds(until, L, holds) {
     if (k === '$contains') {
       const norm = (t) => String(t ?? '').replace(/\s+/g, ' ').trim();
       const w = norm(want);
-      const texts = (L.elements || []).flatMap((e) => [e.label, e.value]).filter((t) => t != null).map(norm);
+      const texts = (L.elements || []).flatMap((e) => [e.label, e.flat ?? e.value]).filter((t) => t != null).map(norm).filter(Boolean);
       if (!(texts.some((t) => t.includes(w)) || texts.join(' ').includes(w))) return false;
       continue;
     }
@@ -990,9 +1011,13 @@ export function uiHolds(until, L, holds) {
     const m = k.slice(1).match(/^(.*?)(?:\.(value|label|enabled|focused|selected|role|frame))?$/);
     const f = findElement(L.elements || [], m[1]);
     const got = !m[2] ? !f.error : f.error ? undefined : m[2] === 'enabled' ? f.e.enabled !== false : m[2] === 'focused' || m[2] === 'selected' ? Boolean(f.e[m[2]]) : f.e[m[2]];
-    if (JSON.stringify(got) !== JSON.stringify(want)) return false;
+    if (JSON.stringify(got) !== JSON.stringify(want) && !(m[2] === 'value' && f.e?.flat !== undefined && f.e.flat === want)) return false;
   }
-  return holds(plain, L.view);
+  if (holds(plain, L.view)) return true;
+  if (!(L.elements || []).some((e) => e.flat !== undefined)) return false;
+  const elements = (L.view.state?.elements || []).map((e, i) => (L.elements[i]?.flat === undefined ? e : { ...e, value: L.elements[i].flat }));
+  const oneLine = { ...L.view, state: { ...L.view.state, elements } };
+  return Object.entries(plain).every(([k, want]) => holds({ [k]: want }, L.view) || holds({ [k]: want }, oneLine));
 }
 
 // Many steps in one call: each { action, input, app?, until?, timeout_ms? }, or only { until } to wait. A step's

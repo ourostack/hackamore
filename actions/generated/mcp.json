@@ -142,7 +142,7 @@
         "properties": {
           "ok": {
             "type": "boolean",
-            "description": "True when the Accessibility grant is in place."
+            "description": "True when the Accessibility grant is in place, the resident agent's own too when it runs."
           }
         },
         "required": [
@@ -360,16 +360,17 @@
     {
       "name": "agent",
       "title": "Look after the resident agent",
-      "description": "Say whether the resident Ouro Reins Agent is running; install and build change only this Mac, and grant needs a person at it.",
+      "description": "Say whether the resident Ouro Reins Agent is running; install, uninstall and build change only this Mac, and grant needs a person at it.",
       "inputSchema": {
         "type": "object",
         "properties": {
           "action": {
             "type": "string",
-            "description": "status, install, build or grant.",
+            "description": "status, install, uninstall, build or grant.",
             "enum": [
               "status",
               "install",
+              "uninstall",
               "build",
               "grant"
             ],
