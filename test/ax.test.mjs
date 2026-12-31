@@ -62,13 +62,15 @@ const uncWindow = (text, button = 'Allow') => [{ p: 'w0', role: 'AXWindow', subr
   { p: 'w0.2', role: 'AXButton', title: button, frame: [720, 450, 100, 24], actions: ['AXPress'] },
 ] }];
 
-function fakeEngine({ ax = true, apps = [FINDER, VAULT, SETTINGS], front = FINDER, trees = {}, windows = [], menus = {}, fail = {} } = {}) {
+function fakeEngine({ ax = true, apps = [FINDER, VAULT, SETTINGS], front = FINDER, trees = {}, windows = [], menus = {}, fail = {}, sequence = {} } = {}) {
   const calls = [];
   const state = { trees: { [FINDER.pid]: finderWindow(), ...trees } };
+  const replies = Object.fromEntries(Object.entries(sequence).map(([op, values]) => [op, [...values]]));
   const E = {
     calls, state,
     async req(op, a = {}) {
       calls.push([op, a]);
+      if (replies[op]?.length) return replies[op].shift();
       if (fail[op]) return fail[op];
       switch (op) {
         case 'trust': return { ok: true, ax, screen_capture: true, screens: [{ scale: 2 }] };
@@ -388,6 +390,75 @@ test('do: a cached screen is reused (no second tree read before acting), and ref
   assert.equal(trees() - t1, 2);
 });
 
+test('do: a failed post-action look returns an engine refusal instead of crashing settle', async () => {
+  const w = world({ sequence: { apps: [
+    { ok: true, apps: [FINDER, VAULT, SETTINGS], front: FINDER },
+    { ok: false, error: 'engine-timeout' },
+  ] } });
+  const r = await U.act('press_key', { key: 'return' }, { ...w.opts, app: 'Finder' });
+  assert.equal(r.code, 2);
+  assert.equal(r.reply.refused, 'engine-unavailable');
+  assert.equal(r.L.view, null);
+});
+
+test('do: a post-action refusal is not reported as success when settling is skipped', async () => {
+  const w = world({ sequence: { apps: [
+    { ok: true, apps: [FINDER, VAULT, SETTINGS], front: FINDER },
+    { ok: false, error: 'engine-timeout' },
+  ] } });
+  const r = await U.act('press_key', { key: 'return' }, { ...w.opts, app: 'Finder', settleMode: 'none' });
+  assert.equal(r.code, 2);
+  assert.equal(r.reply.refused, 'engine-unavailable');
+});
+
+test('do: an unavailable stale-screen refresh returns its refusal before resolving elements', async () => {
+  const w = world({ sequence: { apps: [
+    { ok: true, apps: [FINDER, VAULT, SETTINGS], front: FINDER },
+    { ok: false, error: 'engine-timeout' },
+  ] } });
+  await U.look(w.opts);
+  w.opts.cache.appsAt = 0;
+  const r = await U.act('click', { element: 'button[Missing]' }, w.opts);
+  assert.equal(r.code, 2);
+  assert.equal(r.reply.refused, 'engine-unavailable');
+  assert.ok(!w.E.calls.some(([op]) => ['perform', 'click'].includes(op)));
+});
+
+test('do: an unavailable stale-element refresh stops a retry instead of retrying against no screen', async () => {
+  const w = world({
+    fail: { perform: { ok: false, error: 'no-element' } },
+    sequence: { apps: [
+      { ok: true, apps: [FINDER, VAULT, SETTINGS], front: FINDER },
+      { ok: false, error: 'engine-timeout' },
+    ] },
+  });
+  await U.look(w.opts);
+  w.opts.cache.appsAt = 0;
+  const r = await U.act('click', { element: 'button[Share]' }, { ...w.opts, settleMode: 'none' });
+  assert.equal(r.code, 2);
+  assert.equal(r.reply.refused, 'engine-unavailable');
+  assert.equal(w.E.calls.filter(([op]) => op === 'perform').length, 1);
+});
+
+test('batch: a post-action app-list refusal stops later actions', async () => {
+  const w = world({ sequence: { apps: [
+    { ok: true, apps: [FINDER, VAULT, SETTINGS], front: FINDER },
+    { ok: true, apps: [FINDER, VAULT, SETTINGS], front: FINDER },
+    { ok: false, error: 'engine-timeout' },
+  ] } });
+  const r = await U.batch([
+    { action: 'click', input: { element: 'button[Share]' } },
+    { action: 'press_key', input: { key: 'return' } },
+  ], { ...w.opts, app: 'Finder' });
+  assert.equal(r.code, 2);
+  assert.equal(r.reply.refused, 'engine-unavailable');
+  assert.match(r.reply.message, /action may have run/);
+  assert.match(r.reply.message, /before repeating it/);
+  assert.equal(r.reply.steps.length, 1);
+  assert.equal(w.E.calls.filter(([op]) => op === 'perform').length, 1);
+  assert.ok(!w.E.calls.some(([op]) => op === 'key'));
+});
+
 test('type_secret reads the Keychain item on the Mac that types, only when the config allows the item', async () => {
   const w = world();
   w.opts.cache.secrets = ['mini-setup-filevault'];
@@ -549,6 +620,73 @@ test('named apps: missing targets are refused before reading or acting on the fr
   assert.equal(code, 2);
   assert.equal(called, false);
   assert.match(output.error.problem, /pixel/i);
+});
+
+test('an unavailable app list is not reported as an absent app', async () => {
+  const timeout = { ok: false, error: 'engine-timeout', message: 'apps took over 10 ms' };
+  for (const response of [timeout, { ok: true }]) {
+    for (const args of [
+      { cmd: 'ls', app: 'Demo' },
+      { cmd: 'ls' },
+      { cmd: 'do', app: 'Demo', action: 'type_text', input: { text: 'never' } },
+      { cmd: 'batch', app: 'Demo', steps: [{ action: 'type_text', input: { text: 'never' } }] },
+      { cmd: 'batch', steps: [] },
+    ]) {
+      const w = world({ fail: { apps: response } });
+      const result = await U.busHandler(args, w.opts);
+      const output = JSON.parse(result.stdout);
+      assert.equal(output.code, 2, JSON.stringify(output));
+      assert.equal(output.reply.refused, 'engine-unavailable', JSON.stringify(output));
+      assert.match(output.reply.message, /engine didn't answer.*app list/i);
+      assert.match(output.reply.message, /hackamore doctor/);
+      assert.doesNotMatch(output.reply.message, /isn't running/);
+      assert.ok(!w.E.calls.some(([op]) => ['tree', 'type', 'perform', 'click'].includes(op)));
+    }
+  }
+});
+
+test('an app-list failure is not cached and a later successful read restores the list', async () => {
+  const w = world({ sequence: { apps: [
+    { ok: false, error: 'engine-timeout' },
+    { ok: true, apps: [FINDER, SETTINGS], front: FINDER },
+  ] } });
+  const failed = await U.look(w.opts);
+  assert.equal(failed.refusal.refused, 'engine-unavailable');
+  const recovered = await U.look(w.opts);
+  assert.equal(recovered.refusal, undefined);
+  assert.ok(recovered.apps.some((a) => a.pid === FINDER.pid));
+  assert.equal(w.E.calls.filter(([op]) => op === 'apps').length, 2);
+});
+
+test('a failed refresh does not turn a valid but incomplete list into an app-not-running answer', async () => {
+  const listed = { ok: true, apps: [SETTINGS], front: SETTINGS };
+  const w = world({ sequence: { apps: [listed, { ok: false, error: 'engine-exited' }] } });
+  const failed = await U.look({ ...w.opts, app: 'Demo' });
+  assert.equal(failed.refusal.refused, 'engine-unavailable');
+  assert.match(failed.refusal.message, /engine didn't answer.*app list/i);
+  assert.equal(w.opts.cache.apps, listed, 'the last successful list remains cached');
+  assert.equal(w.E.calls.filter(([op]) => op === 'apps').length, 2);
+});
+
+test('a successful app-list refresh is the list used to resolve the target', async () => {
+  const w = world({ sequence: { apps: [
+    { ok: true, apps: [SETTINGS], front: SETTINGS },
+    { ok: true, apps: [FINDER, SETTINGS], front: FINDER },
+  ] } });
+  const read = await U.look({ ...w.opts, app: 'Finder' });
+  assert.equal(read.refusal, undefined);
+  assert.equal(read.target.pid, FINDER.pid);
+  assert.ok(read.apps.some((a) => a.pid === FINDER.pid));
+});
+
+test('a failed trust check is not reported as missing Accessibility permission', async () => {
+  const w = world({ fail: { trust: { ok: false, error: 'engine-timeout' } } });
+  const result = await U.busHandler({ cmd: 'ls' }, w.opts);
+  const output = JSON.parse(result.stdout);
+  assert.equal(output.code, 2);
+  assert.equal(output.reply.refused, 'engine-unavailable');
+  assert.match(output.reply.message, /engine didn't answer.*permission check/i);
+  assert.ok(!w.E.calls.some(([op]) => op === 'apps'));
 });
 
 test('named apps: activating a missing app refuses without reading another screen', async () => {

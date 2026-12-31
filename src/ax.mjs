@@ -588,6 +588,22 @@ function missingApp(app, apps, installed) {
   return { ok: false, refused: 'app-not-running', message: `${app} isn't running. Fix: ${fix}` };
 }
 
+function engineUnavailable(op, reply) {
+  const reason = [reply?.error, reply?.message].filter(Boolean).join(': ') || `invalid ${op} response`;
+  const request = op === 'apps' ? 'the app list' : 'its permission check';
+  return { ok: false, refused: 'engine-unavailable', message: `the Mac engine didn't answer ${request} (${reason}). Fix: retry this command; if it still fails, run \`hackamore doctor\` to check engine and Accessibility readiness` };
+}
+
+function unavailableLook(op, reply, trust, cache, gate = null) {
+  return {
+    trust, base: null, view: null,
+    apps: Array.isArray(cache.apps?.apps) ? cache.apps.apps : [],
+    front: cache.apps?.front || null, gate, installedMap: cache.installed,
+    elements: [], menuMap: new Map(), target: null,
+    refusal: engineUnavailable(op, reply),
+  };
+}
+
 export const promptDecisionsFor = () => loadConfig().prompt_decisions;
 export const secretRulesFor = () => loadConfig().secret_rules;
 // What type_secret may name on the accessibility layer: the plain items and the scoped ones.
@@ -641,7 +657,12 @@ export async function look({ app = null, menus = true, host = 'local', me = null
   const E = eng || (await engine());
   const G = await import('./gate.mjs');
   const now = Date.now();
-  if (!cache.trust || now - cache.trustAt > 10000 || cache.trustOf !== E) { cache.trust = await E.req('trust'); cache.trustAt = now; cache.trustOf = E; }
+  if (!cache.trust || now - cache.trustAt > 10000 || cache.trustOf !== E) {
+    let reply;
+    try { reply = await E.req('trust'); } catch (e) { reply = { ok: false, error: 'engine-error', message: e.message }; }
+    if (reply?.ok !== true) return unavailableLook('trust', reply, { ...reply, engine: E.kind || 'child' }, cache);
+    cache.trust = reply; cache.trustAt = now; cache.trustOf = E;
+  }
   if (!cache.installed || now - cache.installedAt > 60000) { cache.installed = installed(); cache.installedAt = now; }
   cache.secrets ??= secretsFor(me);
   const trust = { ...cache.trust, engine: E.kind || 'child' };
@@ -649,12 +670,25 @@ export async function look({ app = null, menus = true, host = 'local', me = null
   const gv = G.ownedVerdict(gm, gateState ? gateState() : G.loadState());
   const gate = { ...gv, idle: gm.idle };
   // The app list changes rarely; the front app is one cheap call every time.
-  if (app || !cache.apps || now - cache.appsAt > 2000) { cache.apps = await E.req('apps'); cache.appsAt = now; }
+  const validApps = (reply) => reply?.ok === true && Array.isArray(reply.apps);
+  const readApps = async () => {
+    try { return await E.req('apps'); } catch (e) { return { ok: false, error: 'engine-error', message: e.message }; }
+  };
+  if (app || !validApps(cache.apps) || now - cache.appsAt > 2000) {
+    const reply = await readApps();
+    if (!validApps(reply)) return unavailableLook('apps', reply, trust, cache, gate);
+    cache.apps = reply; cache.appsAt = now;
+  }
   const frontR = await E.req('front');
   const winsR = await E.req('windows');
-  const apps = [...(cache.apps.apps || [])];
+  let apps = [...cache.apps.apps];
   const front = frontR.front || cache.apps.front || null;
-  if (front && !apps.some((a) => a.pid === front.pid)) { cache.apps = await E.req('apps'); cache.appsAt = now; }
+  if (front && !apps.some((a) => a.pid === front.pid)) {
+    const reply = await readApps();
+    if (!validApps(reply)) return unavailableLook('apps', reply, trust, cache, gate);
+    cache.apps = reply; cache.appsAt = now;
+    apps = [...reply.apps];
+  }
   const accessory = accessoryApps(winsR.windows || [], cache.apps.apps || []);
   if (accessory.length) apps.push(...accessory.filter((x) => !apps.some((a) => a.pid === x.pid)));
   const inst = [...cache.installed.keys()].sort();
@@ -808,6 +842,7 @@ export async function settle(lookFn, pre, { quietMs = 100, maxMs = 800, waitFor 
   const sigOf = (L) => L.sig ?? L.view.rev;
   let cur = await lookFn();
   for (;;) {
+    if (cur.refusal) return cur;
     if (now() - t0 > maxMs) return cur;
     if (waitFor && !waitFor(cur)) { await sleepFn(40); cur = await lookFn(); continue; }
     if (sigOf(cur) !== preSig) {
@@ -815,6 +850,7 @@ export async function settle(lookFn, pre, { quietMs = 100, maxMs = 800, waitFor 
       await sleepFn(30);
       if (probeFn && p1 === (await probeFn())) return cur;
       const nx = await lookFn();
+      if (nx.refusal) return nx;
       if (sigOf(nx) === sigOf(cur)) return nx;
       cur = nx; continue;
     }
@@ -850,8 +886,8 @@ export async function act(action, input = {}, opts = {}) {
   if (!usable) L = await fresh();
   ms.read = Date.now() - T0;
   const refuse = (refused, message, extra = {}) => ({ code: 2, L, reply: { ok: false, refused, message, ...extra } });
-  if (L.view.state.layer === 'none') return refuse('permission-missing', `no accessibility permission on this Mac. Fix: ${PERMISSION_FIX}.`);
   if (L.refusal) return { code: 2, L, reply: L.refusal };
+  if (L.view.state.layer === 'none') return refuse('permission-missing', `no accessibility permission on this Mac. Fix: ${PERMISSION_FIX}.`);
   const reqApp = pickApp(L.apps || [], input.app || target);
   if ((action === 'open_app' || action === 'activate') && input.app) {
     const p = PROTECTED.find((x) => x.name === input.app || x.match.test(reqApp?.bundle || ''));
@@ -877,7 +913,11 @@ export async function act(action, input = {}, opts = {}) {
     return f;
   };
   let f = resolveEl();
-  if (f.error && usable) { L = await fresh(); f = resolveEl(); }
+  if (f.error && usable) {
+    L = await fresh();
+    if (L.refusal) return { code: 2, L, reply: L.refusal };
+    f = resolveEl();
+  }
   if (f.error) return refuse('input-invalid', `$.element: ${f.error}`, { path: '$.element' });
   let el = f.e;
   // A caller that has its own policy for the prompts it raised (opts.promptVerdict) may let a click run while a
@@ -986,6 +1026,7 @@ export async function act(action, input = {}, opts = {}) {
     let x = await run(mode);
     if (x.error === 'no-element' && el) {
       L = await fresh();
+      if (L.refusal) return { refusal: L.refusal };
       const f2 = resolveEl();
       if (!f2.error && !f2.e.alert) { el = f2.e; pid = el.at?.pid || L.target?.pid; x = await run(mode); }
     }
@@ -994,6 +1035,7 @@ export async function act(action, input = {}, opts = {}) {
   const g = await gated(async (mode) => { const t = Date.now(); const x = await runFresh(mode); tRun = Date.now() - t; return x; }, { idleMin, read: gateRead ? async () => gateRead() : () => gateMachine(E), io, ours, background: bgClass });
   if (g.refused) return refuse(g.refused, g.message);
   const r = g.r;
+  if (r.refusal) return { code: 2, L, reply: r.refusal };
   ms.act = tRun; ms.gate = Date.now() - t1 - tRun;
   const t2 = Date.now();
   const switching = action === 'open_app' || action === 'activate';
@@ -1009,6 +1051,13 @@ export async function act(action, input = {}, opts = {}) {
     });
   ms.settle = Date.now() - t2; ms.total = Date.now() - T0;
   const bg = g.background ? { background: true } : {};
+  if (after.refusal) {
+    const reason = after.refusal.message.replace(/\. Fix: [\s\S]*$/, '');
+    return {
+      code: 2, L: after,
+      reply: { ...after.refusal, message: `the action may have run; ${reason}. Fix: inspect the screen with \`hackamore ls\` before repeating it; if the engine still doesn't answer, run \`hackamore doctor\`` },
+    };
+  }
   if (!r.ok) return { code: 1, L: after, reply: { ok: false, failed: 'action-failed', action, message: r.message || r.error || 'failed', on: el?.ref || null, ms, ...bg } };
   return { code: 0, L: after, reply: { ok: true, action, on: el?.ref || null, how: r.how || null, ms, ...bg } };
 }
@@ -1113,6 +1162,7 @@ export async function batch(steps, opts = {}) {
     }
   }
   L = L || (await look({ ...opts, eng: E }));
+  if (L.refusal) { code = 2; reply ||= L.refusal; }
   return { code, L, reply: { ok: code === 0, ...(reply || {}), steps: results, ms: Date.now() - t0 } };
 }
 
