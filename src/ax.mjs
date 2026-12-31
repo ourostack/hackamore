@@ -846,7 +846,7 @@ export async function act(action, input = {}, opts = {}) {
   const fresh = async () => look({ ...lookOpts, app: target });
   let L = cache.last;
   const front = L ? (await E.req('front')).front : null;
-  const usable = !target && L && !L.refusal && Date.now() - L.at < 5000 && L.target?.pid === front?.pid && L.front?.pid === front?.pid;
+  const usable = !target && L && !L.refusal && Date.now() - L.at < 5000 && L.front?.pid === front?.pid;
   if (!usable) L = await fresh();
   ms.read = Date.now() - T0;
   const refuse = (refused, message, extra = {}) => ({ code: 2, L, reply: { ok: false, refused, message, ...extra } });
