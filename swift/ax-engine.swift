@@ -36,6 +36,9 @@ let readAttrs = ["AXRole", "AXSubrole", "AXTitle", "AXDescription", "AXValue", "
 let textAttrs: Set<String> = ["AXTitle", "AXDescription", "AXValue", "AXHelp", "AXPlaceholderValue"]
 // The answers that say an element has no such attribute. Any other error is a value we failed to read.
 let notThere: Set<AXError> = [.noValue, .attributeUnsupported, .notImplemented]
+// TextEdit, Finder and Calendar answer a plain failure for what they list but don't fill in (a window's value, a text's
+// description), so it counts only for the value of an element that is there to hold one.
+let holdsValue: Set<String> = ["AXTextField", "AXTextArea", "AXComboBox", "AXStaticText", "AXDateTimeArea", "AXCheckBox", "AXRadioButton", "AXPopUpButton", "AXSlider", "AXIncrementor", "AXLevelIndicator", "AXProgressIndicator", "AXColorWell"]
 
 func shortHash(_ s: String) -> String { SHA256.hash(data: Data(s.utf8)).prefix(6).map { String(format: "%02x", $0) }.joined() }
 
@@ -78,7 +81,8 @@ func copyMany(_ el: AXUIElement) -> [String: Any] {
       case .axError:
         var e = AXError.success
         AXValueGetValue(ax, .axError, &e)
-        if !notThere.contains(e) { unread.append(name) }
+        let empty = e == .failure && !(name == "AXValue" && holdsValue.contains(out["AXRole"] as? String ?? ""))
+        if !notThere.contains(e) && !empty { unread.append(name) }
         continue
       default: unread.append(name); continue
       }
