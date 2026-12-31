@@ -169,6 +169,9 @@ test('until: line breaks never push a text out of reach, and a journey saved bef
   }
   assert.equal(U.uiHolds({ 'state.elements.0.value': 'Shopping list milk', 'state.window.title': 'Paper' }, note, R.holds), true);
   assert.equal(U.uiHolds({ 'state.elements.0.value': 'Shopping list milk', 'state.window.title': 'Other' }, note, R.holds), false);
+  const marked = await at('\u200eShopping list\nmilk');
+  assert.equal(U.uiHolds({ '@Note.value': 'Shopping list milk' }, marked, R.holds), true);
+  assert.equal(U.uiHolds({ '@Note.value': 'Shopping list\nmilk' }, marked, R.holds), true);
 });
 
 test('type_secret: a scoped rule finds its words however many line breaks come before them, and refuses truthfully', async () => {
