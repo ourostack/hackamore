@@ -2,6 +2,8 @@
 // doctor look after the Mac that holds the grant. The commands, flags and help are the kit's (src/kit.mjs); replies are
 // JSON (Reins' shape). Exit codes: 0 ok, 1 failed, 2 refused or a bad request (the reply says which).
 import fs from 'node:fs';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import * as A from './ax.mjs';
 import * as G from './gate.mjs';
@@ -13,6 +15,50 @@ import { outcome, outcomeText } from '../lib/ouro-ui/registry/ouro/ax/outcome.ts
 import { paint, terminalStyle } from '../lib/ouro-ui/registry/ouro/ax/terminal.ts';
 import { DEFAULT_SESSION, playSession, recordSession, replyText } from './demo.mjs';
 
+const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
+
+// Which code this is. Releases are git tags and package.json stays at PLACEHOLDER, so that number alone names no
+// release: a clone asks git (0.1.507, or 0.1.507-2-gabc1234 two commits later), a source archive has the file git filled in
+// (.gitattributes), and an npm install has what npm recorded. A copy with none of these says it can't tell.
+const PLACEHOLDER = '0.1.0';
+const readJson = (f) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return null; } };
+const release = (tag) => (/^v\d/.test(tag || '') ? tag.slice(1) : null);
+const commitOnly = (sha, how) => `commit ${sha.slice(0, 12)} (${how})`;
+function npmRecord(root) {
+  for (let dir = path.dirname(root); dir !== path.dirname(dir); dir = path.dirname(dir)) {
+    if (path.basename(dir) !== 'node_modules') continue;
+    const at = path.relative(path.dirname(dir), root).split(path.sep).join('/');
+    const from = readJson(path.join(dir, '.package-lock.json'))?.packages?.[at]?.resolved;
+    if (from) return String(from);
+  }
+  return '';
+}
+export function version({ root = ROOT, run = spawnSync } = {}) {
+  const own = readJson(path.join(root, 'package.json'))?.version;
+  if (fs.existsSync(path.join(root, '.git'))) {
+    const r = run('git', ['-C', root, 'describe', '--tags', '--always', '--match', 'v[0-9]*'], { encoding: 'utf8', timeout: 5000 });
+    const at = r.status === 0 ? String(r.stdout).trim() : '';
+    if (at) return release(at) ?? commitOnly(at, 'this clone has no release tags: git fetch --tags --unshallow');
+  }
+  if (own && own !== PLACEHOLDER) return own;
+  const built = readJson(path.join(root, 'src/built-from.json'));
+  const sha = /^[0-9a-f]{40,}$/.test(built?.commit || '') ? built.commit : null;
+  if (sha && release(built.release)) return release(built.release);
+  const from = npmRecord(root);
+  const pinned = sha || from.match(/#([0-9a-f]{40,})$/)?.[1];
+  if (pinned) return commitOnly(pinned, 'installed from its source, which names no release');
+  if (own && /^https:\/\/registry\./.test(from)) return own;
+  return 'unknown (this copy has no record of its release or commit; a clone or an install from GitHub does)';
+}
+
+// The engine that answers may be this shell's own, so an agent without its grant is said apart: other shells and
+// schedules depend on it.
+export function readiness({ ax, agent }) {
+  if (agent.running && !agent.ax) return { ok: false, next: [ax ? `the engine works from this shell, but the installed agent has no Accessibility grant: ${A.GRANT_STEP}` : A.GRANT_STEP] };
+  if (!ax) return { ok: false, next: ['hackamore agent install, then grant it with a person at the Mac'] };
+  return { ok: true, next: agent.running ? [] : ['the engine works from this shell; hackamore agent install makes it resident and gives it its own grant'] };
+}
+
 async function doctor() {
   const AG = await import('./agent.mjs');
   const st = await AG.status();
@@ -22,15 +68,13 @@ async function doctor() {
   const E = await A.engine();
   const trust = await E.req('trust', {}, 3000);
   E.stop?.();
-  const next = [];
-  if (!trust.ax) next.push(st.running ? 'a person turns on "Ouro Reins Agent" in System Settings > Privacy & Security > Accessibility: hackamore agent grant --person-here' : 'hackamore agent install, then grant it with a person at the Mac');
-  else if (!st.running) next.push('the engine works from this shell; hackamore agent install makes it resident and gives it its own grant');
+  const { ok, next } = readiness({ ax: Boolean(trust.ax), agent: st });
   return {
-    ok: Boolean(trust.ax),
+    ok,
     engine: E.kind || 'child',
     accessibility: Boolean(trust.ax),
     screen_capture: Boolean(trust.screen_capture),
-    agent: { running: st.running, installed: st.installed, source: st.source },
+    agent: { running: st.running, installed: st.installed, accessibility: st.running ? Boolean(st.ax) : null, source: st.source },
     gate: { open: gate.open, why: gate.why },
     config: { protected_extra: cfg.protected.length, secrets: cfg.secrets.length, secret_rules: cfg.secret_rules.length, prompt_decisions: cfg.prompt_decisions.length, clients_extra: cfg.clients.length },
     protected: A.PROTECTED.map((p) => p.name),
@@ -63,7 +107,7 @@ export function sessionArgv(args) {
 export async function main(argv, { print: out = (o) => console.log(JSON.stringify(o, null, process.stdout.isTTY ? 2 : undefined)), stdin = readStdin, transport = undefined } = {}) {
   // A refused or failed reply also names its problem and fix on stderr, where a caller that watches the error stream looks.
   let print = (o) => { out(o); const m = problemLine(o); if (m) console.error(`hackamore: ${m}`); };
-  if (argv[0] === '--version' || argv[0] === 'version') { console.log(JSON.parse(fs.readFileSync(fileURLToPath(new URL('../package.json', import.meta.url)), 'utf8')).version); return 0; }
+  if (argv[0] === '--version' || argv[0] === 'version') { console.log(version()); return 0; }
   const args = argv.length ? argv : ['help'];
   let parsed;
   try {

@@ -160,3 +160,22 @@ test('an install by hand puts the old build back too', { skip, timeout: 180000 }
   assert.equal(r.running, true);
   assert.equal(version(), 'four');
 });
+
+test('uninstall takes it off the Mac, and a schedule does not bring it back', { skip, timeout: 120000 }, async () => {
+  const cli = () => { const r = spawnSync(process.execPath, [path.join(ROOT, 'bin/hackamore.mjs'), 'agent', 'uninstall'], { encoding: 'utf8' }); return { code: r.status, ...JSON.parse(r.stdout) }; };
+  assert.equal((await AG.status()).running, true);
+  const r = cli();
+  assert.equal(r.state, 'uninstalled', JSON.stringify(r));
+  assert.equal(r.code, 0);
+  assert.equal(r.stopped, true);
+  assert.match(r.next, /System Settings.*until a person removes it/);
+  for (const f of [AG.APP, AG.PLIST, LEGACY_SOCK]) assert.equal(fs.existsSync(f), false, f);
+  assert.notEqual(spawnSync('/bin/launchctl', ['print', `gui/${process.getuid()}/${AG.LABEL}`]).status, 0, 'launchd has let it go');
+  assert.equal(cli().state, 'not-installed', 'a second time is no error');
+  assert.equal((await AG.install({ whenIdle: true, from: '/nowhere' })).state, 'not-installed');
+  // the app thrown away by hand leaves its job running
+  assert.equal((await AG.install({ from: one })).state, 'installed');
+  fs.rmSync(AG.APP, { recursive: true });
+  fs.rmSync(AG.PLIST);
+  assert.equal(cli().stopped, true);
+});

@@ -1,5 +1,5 @@
 {
-  "generator": "ouro-actions 1.18.7",
+  "generator": "ouro-actions 1.18.17",
   "set": "hackamore",
   "tool": "hackamore",
   "commands": [
@@ -211,15 +211,16 @@
     },
     {
       "name": "agent",
-      "summary": "Say whether the resident Ouro Reins Agent is running; install and build change only this Mac, and grant needs a person at it.",
+      "summary": "Say whether the resident Ouro Reins Agent is running; install, uninstall and build change only this Mac, and grant needs a person at it.",
       "effect": "private",
       "args": [
         {
           "name": "action",
-          "description": "status, install, build or grant.",
+          "description": "status, install, uninstall, build or grant.",
           "values": [
             "status",
             "install",
+            "uninstall",
             "build",
             "grant"
           ],

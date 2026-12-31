@@ -1,5 +1,5 @@
 {
-  "generator": "ouro-actions 1.18.7",
+  "generator": "ouro-actions 1.18.17",
   "set": "hackamore",
   "tool": "hackamore",
   "actions": [
@@ -127,7 +127,7 @@
       "output": {
         "ok": {
           "label": "Ready",
-          "description": "True when the Accessibility grant is in place.",
+          "description": "True when the Accessibility grant is in place, the resident agent's own too when it runs.",
           "kind": "boolean"
         }
       },
@@ -328,17 +328,18 @@
       "id": "agent",
       "consent": "write",
       "label": "Look after the resident agent",
-      "description": "Say whether the resident Ouro Reins Agent that holds the Accessibility grant is running; with a word, build it, install it, or raise the grant dialog (only with a person at the Mac).",
-      "agent": "Say whether the resident Ouro Reins Agent is running; install and build change only this Mac, and grant needs a person at it.",
+      "description": "Say whether the resident Ouro Reins Agent that holds the Accessibility grant is running; with a word, build it, install it, remove it, or raise the grant dialog (only with a person at the Mac).",
+      "agent": "Say whether the resident Ouro Reins Agent is running; install, uninstall and build change only this Mac, and grant needs a person at it.",
       "input": {
         "action": {
           "label": "Action",
-          "description": "status, install, build or grant.",
+          "description": "status, install, uninstall, build or grant.",
           "optional": true,
           "arg": true,
           "values": [
             "status",
             "install",
+            "uninstall",
             "build",
             "grant"
           ],
