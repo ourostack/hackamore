@@ -369,7 +369,7 @@ test('secretRuleVerdict: needs the app in front, no alert on top, a password fie
   const state = { app: { name: 'Setup Assistant', bundle: 'com.apple.SetupAssistant', front: true }, window: { title: null }, alerts: [], elements: [{ role: 'statictext', label: 'To set up iCloud, enter the password for “a@b.c”' }, { role: 'securetextfield', label: 'Password' }] };
   const field = { role: 'securetextfield' };
   assert.equal(U.secretRuleVerdict(rule, state, field), null);
-  const broken = state.elements.map((e) => (e.role === 'statictext' ? { ...e, value: String(e.value ?? e.label).replace(/ /g, '\n') } : e));
+  const broken = state.elements.map((e) => (e.role === 'statictext' ? { ...e, label: 'Message', value: e.label.replace(/ /g, '\n') } : e));
   assert.equal(U.secretRuleVerdict(rule, { ...state, elements: broken }, field), null, 'a line break inside the words is a space to the rule');
   assert.match(U.secretRuleVerdict(rule, { ...state, app: { ...state.app, front: false } }, field), /in front/);
   assert.match(U.secretRuleVerdict(rule, { ...state, alerts: [{ owner: 'UserNotificationCenter' }] }, field), /alert/);
