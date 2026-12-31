@@ -486,7 +486,7 @@ func post(_ e: CGEvent?, pid: pid_t?) {
 
 func pressKey(_ combo: String, pid: pid_t?) -> Bool {
   guard let (k, f) = parseCombo(combo) else { return false }
-  let src = CGEventSource(stateID: .hidSystemState)
+  let src = CGEventSource(stateID: .privateState)
   let down = CGEvent(keyboardEventSource: src, virtualKey: k, keyDown: true); down?.flags = f
   let up = CGEvent(keyboardEventSource: src, virtualKey: k, keyDown: false); up?.flags = f
   post(down, pid: pid); usleep(8000); post(up, pid: pid)
@@ -494,14 +494,16 @@ func pressKey(_ combo: String, pid: pid_t?) -> Bool {
 }
 
 func typeText(_ text: String, pid: pid_t?) {
-  let src = CGEventSource(stateID: .hidSystemState)
+  let src = CGEventSource(stateID: .privateState)
   let units = Array(text.utf16)
   var i = 0
   while i < units.count {
     let chunk = Array(units[i..<min(i + 16, units.count)])
     let down = CGEvent(keyboardEventSource: src, virtualKey: 0, keyDown: true)
+    down?.flags = []
     down?.keyboardSetUnicodeString(stringLength: chunk.count, unicodeString: chunk)
     let up = CGEvent(keyboardEventSource: src, virtualKey: 0, keyDown: false)
+    up?.flags = []
     up?.keyboardSetUnicodeString(stringLength: chunk.count, unicodeString: chunk)
     post(down, pid: pid); usleep(4000); post(up, pid: pid); usleep(4000)
     i += 16
