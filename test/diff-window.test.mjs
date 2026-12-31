@@ -47,7 +47,7 @@ async function open(t, fixture, name) {
     return out;
   };
   const tell = async (line) => { const said = once(app.stdout, 'data'); app.stdin.write(`${line}\n`); await said; };
-  return { run, tell, replyText };
+  return { run, tell, replyText, eng, pid: app.pid };
 }
 
 test('--diff in a real window: dates, selected text, tabs and a value of no known kind', { skip, timeout: 600000 }, async (t) => {
@@ -103,7 +103,7 @@ test('--diff in a real window: dates, selected text, tabs and a value of no know
 });
 
 test('--diff in a real app that answers slowly or not at all', { skip, timeout: 600000 }, async (t) => {
-  const { run, tell, replyText } = await open(t, 'slow-app.swift', 'Slow');
+  const { run, tell, replyText, eng, pid } = await open(t, 'slow-app.swift', 'Slow');
   const whole = () => run('ls', {});
   const diff = async () => (await run('ls', { diff: true })).diff;
   const after = async (...lines) => { for (const l of lines) await tell(l); return diff(); };
@@ -115,7 +115,7 @@ test('--diff in a real app that answers slowly or not at all', { skip, timeout: 
   };
   const first = await whole();
   const count = first.state.elements.length;
-  assert.deepEqual(first.actions.find((a) => a.name === 'menu').input.properties.item.enum, ['File > New', 'File > Close']);
+  assert.deepEqual(first.actions.find((a) => a.name === 'menu')?.input.properties.item.enum, ['File > New', 'File > Close'], JSON.stringify([first.context.errors, await eng.req('menus', { pid })]));
   await diff();
   same(await diff(), 'untouched');
 

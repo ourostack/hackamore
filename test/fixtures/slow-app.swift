@@ -47,6 +47,11 @@ var focus: Any?
 
 final class App: NSApplication {
   override func accessibilityMenuBar() -> Any? { bar }
+  override func accessibilityAttributeValue(_ attribute: NSAccessibility.Attribute) -> Any? {
+    if attribute.rawValue == "AXMenuBar" { return bar }
+    if attribute == .focusedUIElement, let f = focus { return f }
+    return super.accessibilityAttributeValue(attribute)
+  }
   override func accessibilityApplicationFocusedUIElement() -> Any? { focus ?? super.accessibilityApplicationFocusedUIElement() }
   override var accessibilityFocusedUIElement: Any? { focus ?? super.accessibilityFocusedUIElement }
 }
