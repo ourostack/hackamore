@@ -161,9 +161,9 @@ test('--diff in a real app that answers slowly or not at all', { skip, timeout: 
   assert.deepEqual([d.state?.dates, d.dates_gone?.map((x) => [x.label, x.value.slice(0, 10)]), d.unshown], [undefined, [['End', '2027-03-05']], undefined], JSON.stringify(d));
   assert.match(replyText({ diff: d }), /gone: date\[End\]/);
   d = await after('restore End', 'date Start');
-  assert.deepEqual(d.state.dates.map((x) => [x.label, x.value.slice(0, 10)]).sort(), [['End', '2027-03-05'], ['Start', '2027-03-05']]);
+  assert.deepEqual(d.state.dates.map((x) => [x.label, x.value.slice(0, 10)]).sort(), [['End', '2027-03-05'], ['Start', '2027-03-05']], JSON.stringify([d, (await whole()).state.dates]));
   d = await after('date End');
-  assert.deepEqual([d.state.dates.map((x) => [x.label, x.value.slice(0, 10)]), d.dates_gone], [[['End', '2027-03-06']], undefined]);
+  assert.deepEqual([d.state.dates.map((x) => [x.label, x.value.slice(0, 10)]), d.dates_gone], [[['End', '2027-03-06']], undefined], JSON.stringify(d));
   d = await after('remove Start', 'remove End');
   assert.deepEqual([d.state?.dates, d.dates_gone?.map((x) => x.label).sort()], [undefined, ['End', 'Start']], JSON.stringify(d));
 });
