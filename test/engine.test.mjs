@@ -55,10 +55,12 @@ for pid in targets {
     assert(events.count == 2)
     assert(events[0].0.type == .keyDown && events[1].0.type == .keyUp)
     assert(events.allSatisfy { $0.0.flags.intersection(modifiers) == flags })
+    assert(events.allSatisfy { $0.0.getIntegerValueField(.eventSourceStateID) == Int64(CGEventSourceStateID.privateState.rawValue) })
     typeText("more abcdefghijklmnopqrstuvwxyz", pid: pid)
     assert(events.count == 6)
     for (event, target) in events.dropFirst(2) {
       assert(target == pid)
+      assert(event.getIntegerValueField(.eventSourceStateID) == Int64(CGEventSourceStateID.privateState.rawValue))
       assert(event.flags.intersection(modifiers).isEmpty, "text inherited modifiers after \\(combo)")
     }
   }
