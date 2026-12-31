@@ -34,7 +34,7 @@ test('keyboard text events never inherit a preceding combination', { skip, timeo
 func post(_ e: CGEvent?, pid: pid_t?) {
   guard let e = e else { fatalError("missing keyboard event") }
   events.append((e, pid))
-}`);
+}`).replaceAll('CGEventSource(stateID:', 'captureSource(stateID:');
   assert.ok(keyboard.includes('events.append'), 'intercept the real keyboard functions, not a copy');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hackamore-keyboard-'));
   try {
@@ -44,23 +44,28 @@ func post(_ e: CGEvent?, pid: pid_t?) {
 import ApplicationServices
 import Foundation
 var events: [(CGEvent, pid_t?)] = []
+var sources: [CGEventSourceStateID] = []
+func captureSource(stateID: CGEventSourceStateID) -> CGEventSource? {
+  sources.append(stateID)
+  return CGEventSource(stateID: stateID)
+}
 ${keyboard}
 let modifiers: CGEventFlags = [.maskCommand, .maskShift, .maskAlternate, .maskControl, .maskSecondaryFn]
 let targets: [pid_t?] = [nil, 123]
 for pid in targets {
   for combo in ["cmd+down", "shift+right", "option+right", "ctrl+e", "cmd+shift+right", "fn+left"] {
     events.removeAll()
+    sources.removeAll()
     assert(pressKey(combo, pid: pid))
     let flags = parseCombo(combo)!.1
     assert(events.count == 2)
     assert(events[0].0.type == .keyDown && events[1].0.type == .keyUp)
     assert(events.allSatisfy { $0.0.flags.intersection(modifiers) == flags })
-    assert(events.allSatisfy { $0.0.getIntegerValueField(.eventSourceStateID) == Int64(CGEventSourceStateID.privateState.rawValue) })
     typeText("more abcdefghijklmnopqrstuvwxyz", pid: pid)
+    assert(sources == [.privateState, .privateState], "keyboard input shares HID modifier state")
     assert(events.count == 6)
     for (event, target) in events.dropFirst(2) {
       assert(target == pid)
-      assert(event.getIntegerValueField(.eventSourceStateID) == Int64(CGEventSourceStateID.privateState.rawValue))
       assert(event.flags.intersection(modifiers).isEmpty, "text inherited modifiers after \\(combo)")
     }
   }
@@ -106,27 +111,28 @@ test('TextEdit reads back text typed immediately after modifier combinations', {
       ['cmd+a', 'more'],
       ['cmd+shift+right', 'more'],
     ]) {
-      await t.test(combo, async () => {
+      await t.test(combo, async (t) => {
         const file = path.join(dir, `${combo.replaceAll('+', '-')}.txt`);
         fs.writeFileSync(file, 'milk');
         const opened = spawnSync('/usr/bin/open', ['-a', 'TextEdit', file], { encoding: 'utf8' });
         assert.equal(opened.status, 0, opened.stderr);
-        try {
-          await waitForText('milk');
-          await key('cmd+left');
-          await key(combo);
-          const r = await act('type_text', { text: 'more' }, opts);
-          assert.equal(r.code, 0, JSON.stringify(r.reply));
-          await waitForText(expected);
-          console.log(JSON.stringify({ combo, expected, actual: await read(), ok: r.reply.ok }));
-        } finally {
-          const closed = spawnSync('/usr/bin/osascript', [
-            '-e', 'on run argv',
-            '-e', 'tell application "TextEdit" to close (every document whose path is (item 1 of argv)) saving no',
-            '-e', 'end run', file,
-          ], { encoding: 'utf8', timeout: 10000 });
-          assert.equal(closed.status, 0, closed.stderr);
-        }
+        t.after(async () => {
+          await key('cmd+w');
+          const discard = (await look(opts)).elements.find((el) => el.role === 'button' && el.label === "Don't Save");
+          if (discard) {
+            const r = await act('click', { element: discard.ref }, opts);
+            assert.equal(r.code, 0, JSON.stringify(r.reply));
+          }
+          const windows = (await e.req('tree', { pid: (await e.req('apps')).apps.find((a) => a.bundle === 'com.apple.TextEdit').pid })).windows;
+          assert.ok(!windows.some((w) => w.title?.includes(path.basename(file))), 'close only the test document');
+        });
+        await waitForText('milk');
+        await key('cmd+left');
+        await key(combo);
+        const r = await act('type_text', { text: 'more' }, opts);
+        assert.equal(r.code, 0, JSON.stringify(r.reply));
+        await waitForText(expected);
+        console.log(JSON.stringify({ combo, expected, actual: await read(), ok: r.reply.ok }));
       });
     }
   } finally {
