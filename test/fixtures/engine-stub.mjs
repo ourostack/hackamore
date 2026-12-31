@@ -14,6 +14,8 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
   const req = JSON.parse(line);
   const reply = req.op === 'trust' ? { ok: true, ax: true, screen_capture: false }
     : req.op === 'apps' ? { ok: true, apps: [APP] }
+    : req.op === 'front' ? { ok: true, front: APP }
+    : req.op === 'windows' ? { ok: true, windows: [] }
     : { ok: true, app: APP, elements: [] };
   process.stdout.write(JSON.stringify({ id: req.id, ...reply }) + '\n');
 });

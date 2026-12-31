@@ -411,6 +411,26 @@ test('do: a post-action refusal is not reported as success when settling is skip
   assert.equal(r.reply.refused, 'engine-unavailable');
 });
 
+test('a successful action can close its target without being reported as an engine failure', async () => {
+  const app = { pid: 505, name: 'Example Review App', bundle: 'com.example.review' };
+  for (const mode of ['full', 'none', 'batch']) {
+    const w = world({ apps: [app, SETTINGS], front: app, trees: { [app.pid]: finderWindow() } });
+    const req = w.E.req.bind(w.E);
+    let closed = false;
+    w.E.req = async (op, args) => {
+      if (op === 'key') closed = true;
+      if (closed && op === 'apps') return { ok: true, apps: [SETTINGS], front: SETTINGS };
+      if (closed && op === 'front') return { ok: true, front: SETTINGS };
+      return req(op, args);
+    };
+    const result = mode === 'batch'
+      ? await U.batch([{ action: 'press_key', input: { key: 'cmd+q' } }], { ...w.opts, app: app.name })
+      : await U.act('press_key', { key: 'cmd+q' }, { ...w.opts, app: app.name, settleMode: mode });
+    assert.equal(result.code, 0, `${mode}: ${JSON.stringify(result.reply)}`);
+    assert.equal(w.E.calls.filter(([op]) => op === 'key').length, 1);
+  }
+});
+
 test('do: an unavailable stale-screen refresh returns its refusal before resolving elements', async () => {
   const w = world({ sequence: { apps: [
     { ok: true, apps: [FINDER, VAULT, SETTINGS], front: FINDER },
@@ -656,6 +676,49 @@ test('an app-list failure is not cached and a later successful read restores the
   assert.equal(recovered.refusal, undefined);
   assert.ok(recovered.apps.some((a) => a.pid === FINDER.pid));
   assert.equal(w.E.calls.filter(([op]) => op === 'apps').length, 2);
+});
+
+test('a failed required refresh invalidates the cached screen and app list until recovery', async () => {
+  for (const failedOp of ['trust', 'apps']) {
+    const w = world();
+    await U.look(w.opts);
+    const req = w.E.req.bind(w.E);
+    let broken = true;
+    w.E.req = async (op, args) => broken && op === failedOp
+      ? { ok: false, error: 'engine-timeout' }
+      : req(op, args);
+    if (failedOp === 'trust') w.opts.cache.trustAt = 0;
+    const failed = await U.look({ ...w.opts, app: 'Finder' });
+    assert.equal(failed.refusal.refused, 'engine-unavailable');
+    const action = await U.act('press_key', { key: 'return' }, { ...w.opts, settleMode: 'none' });
+    assert.equal(action.reply.refused, 'engine-unavailable', failedOp);
+    assert.ok(!w.E.calls.some(([op]) => op === 'key'), failedOp);
+    const read = await U.look(w.opts);
+    assert.equal(read.refusal.refused, 'engine-unavailable', failedOp);
+    broken = false;
+    assert.equal((await U.look(w.opts)).refusal, undefined, failedOp);
+  }
+});
+
+test('failed front or window reads do not hide an accessory app or allow an action', async () => {
+  const accessory = { owner: 'Example Accessory', pid: 505, layer: 0, frame: [0, 0, 400, 200] };
+  const w = world({ windows: [accessory] });
+  assert.equal((await U.look({ ...w.opts, app: accessory.owner })).target.pid, accessory.pid);
+  for (const op of ['front', 'windows']) {
+    for (const response of [{ ok: false, error: 'engine-timeout' }, { ok: true }]) {
+      for (const args of [
+        { cmd: 'ls', app: accessory.owner },
+        { cmd: 'do', app: accessory.owner, action: 'press_key', input: { key: 'return' } },
+        { cmd: 'batch', app: accessory.owner, steps: [{ action: 'press_key', input: { key: 'return' } }] },
+      ]) {
+        const failed = world({ windows: [accessory], fail: { [op]: response } });
+        const output = JSON.parse((await U.busHandler(args, failed.opts)).stdout);
+        assert.equal(output.reply.refused, 'engine-unavailable', `${op}: ${JSON.stringify(output)}`);
+        assert.doesNotMatch(output.reply.message, /isn't running/);
+        assert.ok(!failed.E.calls.some(([name]) => ['key', 'perform', 'click'].includes(name)));
+      }
+    }
+  }
 });
 
 test('a failed refresh does not turn a valid but incomplete list into an app-not-running answer', async () => {

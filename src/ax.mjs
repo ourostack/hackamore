@@ -590,11 +590,13 @@ function missingApp(app, apps, installed) {
 
 function engineUnavailable(op, reply) {
   const reason = [reply?.error, reply?.message].filter(Boolean).join(': ') || `invalid ${op} response`;
-  const request = op === 'apps' ? 'the app list' : 'its permission check';
+  const request = { apps: 'the app list', trust: 'its permission check', front: 'the front app', windows: 'the window list' }[op];
   return { ok: false, refused: 'engine-unavailable', message: `the Mac engine didn't answer ${request} (${reason}). Fix: retry this command; if it still fails, run \`hackamore doctor\` to check engine and Accessibility readiness` };
 }
 
 function unavailableLook(op, reply, trust, cache, gate = null) {
+  cache.last = null;
+  cache.appsAt = 0;
   return {
     trust, base: null, view: null,
     apps: Array.isArray(cache.apps?.apps) ? cache.apps.apps : [],
@@ -671,20 +673,22 @@ export async function look({ app = null, menus = true, host = 'local', me = null
   const gate = { ...gv, idle: gm.idle };
   // The app list changes rarely; the front app is one cheap call every time.
   const validApps = (reply) => reply?.ok === true && Array.isArray(reply.apps);
-  const readApps = async () => {
-    try { return await E.req('apps'); } catch (e) { return { ok: false, error: 'engine-error', message: e.message }; }
+  const readRequired = async (op) => {
+    try { return await E.req(op); } catch (e) { return { ok: false, error: 'engine-error', message: e.message }; }
   };
   if (app || !validApps(cache.apps) || now - cache.appsAt > 2000) {
-    const reply = await readApps();
+    const reply = await readRequired('apps');
     if (!validApps(reply)) return unavailableLook('apps', reply, trust, cache, gate);
     cache.apps = reply; cache.appsAt = now;
   }
-  const frontR = await E.req('front');
-  const winsR = await E.req('windows');
+  const frontR = await readRequired('front');
+  if (frontR?.ok !== true || !Object.hasOwn(frontR, 'front')) return unavailableLook('front', frontR, trust, cache, gate);
+  const winsR = await readRequired('windows');
+  if (winsR?.ok !== true || !Array.isArray(winsR.windows)) return unavailableLook('windows', winsR, trust, cache, gate);
   let apps = [...cache.apps.apps];
   const front = frontR.front || cache.apps.front || null;
   if (front && !apps.some((a) => a.pid === front.pid)) {
-    const reply = await readApps();
+    const reply = await readRequired('apps');
     if (!validApps(reply)) return unavailableLook('apps', reply, trust, cache, gate);
     cache.apps = reply; cache.appsAt = now;
     apps = [...reply.apps];
@@ -881,8 +885,8 @@ export async function act(action, input = {}, opts = {}) {
   // before), otherwise a new one. A stale path is caught below and read again.
   const fresh = async () => look({ ...lookOpts, app: target });
   let L = cache.last;
-  const front = L ? (await E.req('front')).front : null;
-  const usable = !target && L && !L.refusal && Date.now() - L.at < 5000 && L.front?.pid === front?.pid;
+  const front = L ? await E.req('front') : null;
+  const usable = !target && L && !L.refusal && front?.ok === true && Date.now() - L.at < 5000 && L.front?.pid === front.front?.pid;
   if (!usable) L = await fresh();
   ms.read = Date.now() - T0;
   const refuse = (refused, message, extra = {}) => ({ code: 2, L, reply: { ok: false, refused, message, ...extra } });
@@ -1051,7 +1055,7 @@ export async function act(action, input = {}, opts = {}) {
     });
   ms.settle = Date.now() - t2; ms.total = Date.now() - T0;
   const bg = g.background ? { background: true } : {};
-  if (after.refusal) {
+  if (after.refusal?.refused === 'engine-unavailable') {
     const reason = after.refusal.message.replace(/\. Fix: [\s\S]*$/, '');
     return {
       code: 2, L: after,
@@ -1161,8 +1165,10 @@ export async function batch(steps, opts = {}) {
       if (!s.action) results.push({ n, until: s.until, ok: true, ms: Date.now() - ts });
     }
   }
-  L = L || (await look({ ...opts, eng: E }));
-  if (L.refusal) { code = 2; reply ||= L.refusal; }
+  if (!L) {
+    L = await look({ ...opts, eng: E });
+    if (L.refusal) { code = 2; reply = L.refusal; }
+  }
   return { code, L, reply: { ok: code === 0, ...(reply || {}), steps: results, ms: Date.now() - t0 } };
 }
 
