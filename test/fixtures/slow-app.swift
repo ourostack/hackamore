@@ -41,13 +41,12 @@ final class Filler: Thing {
 
 let closeItem = Thing(.menuItem, title: "Close")
 let fileMenu = Thing(.menu, kids: [Thing(.menuItem, title: "New")] + (0..<10).map { _ in Filler("menus", .menuItem) } + [closeItem])
-let bar = Thing(.group, kids: [Thing(.menuBarItem, title: "File", kids: [fileMenu])])
+let bar = Thing(.menuBar, kids: [Thing(.menuBarItem, title: "File", kids: [fileMenu])])
 let lost = ["one", "two"].map { Thing(.group, desc: $0) }
 var focus: Any?
 
 final class App: NSApplication {
-  // what AppKit itself asks for AXMenuBar; the documented accessibilityMenuBar() doesn't reach the reader
-  @objc func accessibilityMenuBarAttribute() -> Any? { bar }
+  override func accessibilityMenuBar() -> Any? { bar }
   override func accessibilityApplicationFocusedUIElement() -> Any? { focus ?? super.accessibilityApplicationFocusedUIElement() }
   override var accessibilityFocusedUIElement: Any? { focus ?? super.accessibilityFocusedUIElement }
 }
@@ -110,8 +109,8 @@ final class Delegate: NSObject, NSApplicationDelegate {
   }
 }
 
+let app = App.shared // before any window, which would make a plain NSApplication
 let delegate = Delegate()
-let app = App.shared
 app.setActivationPolicy(.regular)
 app.delegate = delegate
 app.run()
