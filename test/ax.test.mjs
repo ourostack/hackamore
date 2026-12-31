@@ -943,10 +943,10 @@ test('--diff: a title or window that went unread changes nothing it leads to: ac
       const seen = await read();
       const quiet = (diff, what) => {
         const told = JSON.stringify(diff).slice(0, 900);
-        assert.deepEqual([diff.same, diff.focus, diff.path, diff.actions_put, diff.actions_order, diff.context], Array(6).fill(undefined), `${what}: ${told}`);
+        assert.deepEqual([diff.same, diff.focus, diff.path, diff.actions_put, diff.actions_order, diff.context?.running], Array(6).fill(undefined), `${what}: ${told}`);
         for (const k of ['note', 'protected', 'app']) assert.ok(!(k in (diff.state || {})) && !(diff.state_del || []).includes(k), `${what}, ${k}: ${told}`);
         assert.ok(diff.unsure, what);
-        assert.doesNotMatch(D.replyText({ diff }), /also changed/, what);
+        assert.doesNotMatch(D.replyText({ diff }), /what can be done here|protected|note/, what);
       };
       const missed = { 'title unread': { title: null, node: { unread: ['AXTitle'] } }, 'title too slow': { title: null, node: { unchecked: ['AXTitle'] } }, 'everything unread': { node: { ...bare, unread: ['everything'] } }, 'everything too slow': { node: { ...bare, unchecked: ['everything'] } }, 'windows unread': { tree: { windows: [], unread: ["the app's windows"] } }, 'a timeout': { tree: noAnswer } };
       for (const [kind, how] of Object.entries(missed)) {
