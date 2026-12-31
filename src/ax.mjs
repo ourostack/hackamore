@@ -548,7 +548,7 @@ const publicEl = ({ at: _a, full: _f, flat: _l, ...e }) => e;
 
 const firstFew = (all) => (all.length > 5 ? [...all.slice(0, 5), `${all.length - 5} more`] : all);
 
-export function uiScreen({ host, layer = 'ax', front = null, target = null, window = null, alerts = [], elements = [], dropped = 0, menus = [], apps = [], installed = [], gate = null, ax = null, prot = null, secrets = [], truncated = false, ms = null, errors = [], now = Date.now(), note = null, accessory = [], unshown = null, unread = [], cutShort = false, menusRead = true, dates = [], notGiven = [], hidden = false, slow = false, mayMiss = [] }) {
+export function uiScreen({ host, layer = 'ax', front = null, target = null, window = null, alerts = [], elements = [], dropped = 0, menus = [], apps = [], installed = [], gate = null, ax = null, prot = null, secrets = [], truncated = false, ms = null, errors = [], now = Date.now(), note = null, accessory = [], unshown = null, unread = [], cutShort = false, menusRead = true, dates = [], notGiven = [], hidden = false, slow = false, mayMiss = [], windowUnread = [] }) {
   const pub = elements.map(publicEl);
   const refsWith = (c) => elements.filter((e) => (e.can || []).includes(c)).map((e) => e.ref);
   const idx = (c) => elements.filter((e) => (e.can || []).includes(c)).map((e) => `#${e.i}`);
@@ -610,7 +610,7 @@ export function uiScreen({ host, layer = 'ax', front = null, target = null, wind
     path: ['mac', host, ...(appName ? [appName] : []), ...(winTitle ? [winTitle] : [])],
     state,
     // person is context, not state: its idle seconds tick, and state changes only when the screen does
-    context: { as_of: new Date(now).toISOString(), ms, person: gate ? { active: !gate.open, idle_s: gate.idle ?? null, why: gate.why } : null, truncated: truncated || dropped > 0 || undefined, dropped: dropped || undefined, ...(cutShort ? { cut_short: true } : {}), ...(slow ? { too_slow: true } : {}), ...(unread.length ? { unread: firstFew([...new Set(unread)]) } : {}), ...(mayMiss.length ? { may_miss: [...new Set(mayMiss)].sort() } : {}), ...(notGiven.length ? { not_given: [...new Set(notGiven)].sort() } : {}), ...(menusRead ? {} : { menus_read: false }), front: front ? front.name : null, running: apps.map((a) => a.name), errors },
+    context: { as_of: new Date(now).toISOString(), ms, person: gate ? { active: !gate.open, idle_s: gate.idle ?? null, why: gate.why } : null, truncated: truncated || dropped > 0 || undefined, dropped: dropped || undefined, ...(cutShort ? { cut_short: true } : {}), ...(slow ? { too_slow: true } : {}), ...(unread.length ? { unread: firstFew([...new Set(unread)]) } : {}), ...(mayMiss.length ? { may_miss: [...new Set(mayMiss)].sort() } : {}), ...(windowUnread.length ? { window_unread: windowUnread } : {}), ...(notGiven.length ? { not_given: [...new Set(notGiven)].sort() } : {}), ...(menusRead ? {} : { menus_read: false }), front: front ? front.name : null, running: apps.map((a) => a.name), errors },
     actions,
   };
 }
@@ -701,6 +701,9 @@ export function applyDiff(prev, d) {
   return { focus: d.focus ?? prev.focus, path: d.path ?? prev.path, state, context: d.context ?? prev.context, actions, rev: d.rev };
 }
 
+// The parts of the screen's `window` a read can miss, and the actions that are offered only for what the elements are.
+const WINDOW_PARTS = { title: ['AXTitle'], frame: ['AXPosition', 'AXSize'] };
+const ELEMENT_ACTIONS = ['click', 'set_value', 'perform', 'scroll'];
 const MENUS_SLOW = 'menus: the app was too slow to check every item';
 // Why a change could be there without this screen showing it, or null when nothing on it goes unread.
 function unreadPart(view) {
@@ -749,6 +752,14 @@ export function dateChanges(was = [], now = []) {
   return { changed: now.filter((d) => changed.has(d) || left.includes(d)), gone: old };
 }
 
+// Two reads with different hashes and nothing to tell: true only when what the reply names as not compared (`reason`:
+// menus, or what the app doesn't give) is all they differ in.
+function explained(held, next, reason) {
+  const rest = (v) => { const { elements = [], menus: _m, dates: _d, ...state } = v.state || {}; return [v.focus, v.path, state, elements.map((e) => e.ref), (v.actions || []).filter((a) => a.name !== 'menu')]; };
+  const [a, b] = [held, next].map((v) => v.state?.dates || []);
+  return reason && eq(rest(held), rest(next)) && a.length === b.length && a.every((x, i) => !differs(x, b[i]));
+}
+
 // What `--diff` prints: `held` is the last screen this caller read, `next` the screen now, both packed. Each command is
 // its own process, so the comparison is made here, against the screen kept on disk, and never needs the Mac to
 // remember an earlier one. Context that ticks on every read (as_of, ms, the person's idle seconds) is left out.
@@ -764,10 +775,11 @@ export function screenChanges(held, next) {
   // Menus: only a difference between two reads that both have them is a change, and it is told item by item.
   const noMenus = [held, next].some((v) => v.context?.menus_read === false);
   const was = menuItemsOf(held), now = menuItemsOf(next);
-  const named = (v) => (v.actions || []).map((a) => a.name).filter((n) => n !== 'menu');
   drop('state', 'menus');
   const missable = new Set([held, next].flatMap((v) => v.context?.may_miss || []));
-  const mayBeThere = (role) => missable.has('*') || missable.has(role);
+  // elements past the last one listed were read, so they only keep an element that isn't found from being called gone
+  const past = [held, next].some((v) => v.context?.dropped);
+  const mayBeThere = (role) => past || missable.has('*') || missable.has(role);
   const roleIn = (ref) => ref.split(' > ').at(-1).split(/[[#]/)[0];
   if (d.put) {
     const was = new Map((held.state?.elements || []).map((e) => [e.ref, e]));
@@ -782,7 +794,12 @@ export function screenChanges(held, next) {
   const fresh = (d.put || []).map((e) => e.ref).filter((ref) => !listed.has(ref) && mayBeThere(roleIn(ref)));
   if ([...lost, ...fresh].some((ref) => !ref.split(' > ').at(-1).includes('['))) lost = [...(d.del || [])];
   if (lost.length) { d.del = d.del.filter((ref) => !lost.includes(ref)); if (!d.del.length) delete d.del; }
-  if (lost.length || missable.has('*')) for (const k of ['order', 'actions_put', 'actions_order']) delete d[k];
+  const partial = past || lost.length > 0 || missable.has('*');
+  if (d.order && partial) {
+    const [a, b] = [held, next].map((v) => (v.state?.elements || []).map((e) => e.ref));
+    const both = new Set(a.filter((ref) => b.includes(ref)));
+    if (missable.has('*') || eq(a.filter((ref) => both.has(ref)), b.filter((ref) => both.has(ref)))) delete d.order;
+  }
   drop('state', 'dates');
   const dates = dateChanges(held.state?.dates, next.state?.dates);
   if (dates.changed.length) d.state = { ...d.state, dates: dates.changed };
@@ -791,11 +808,23 @@ export function screenChanges(held, next) {
   // a window, alert or app list one of the reads didn't get is no change either
   const failed = (v, what) => (v.context?.errors || []).some((e) => e.startsWith(`${what}:`));
   const noAnswer = (what) => failed(held, what) || failed(next, what);
-  const untitled = (v) => (v.context?.may_miss || []).includes('*') && !v.state?.window?.title;
-  if (untitled(held) !== untitled(next)) { delete d.focus; delete d.path; drop('state', 'window'); }
+  const windowMissed = new Set([held, next].flatMap((v) => v.context?.window_unread || []));
+  if (windowMissed.has('title')) { delete d.focus; delete d.path; }
+  if (windowMissed.has('all')) {
+    drop('state', 'window'); drop('state', 'note');
+    const app = ({ hidden: _h, ...x } = {}) => x;
+    if (noAnswer('tree') && eq(app(held.state?.app), app(next.state?.app))) drop('state', 'app');
+    if (d.state_del) d.state_del = d.state_del.filter((k) => k !== 'note');
+  } else if (windowMissed.size && d.state?.window) {
+    const [a, b] = [held, next].map((v) => v.state?.window && Object.fromEntries(Object.entries(v.state.window).filter(([k]) => !windowMissed.has(k))));
+    if (eq(a, b)) drop('state', 'window'); else d.state.window = b;
+  }
   if (noAnswer('windows')) { drop('state', 'alerts'); drop('state', 'accessory'); if (d.state_del) d.state_del = d.state_del.filter((k) => k !== 'accessory'); }
   if (d.state_del) { d.state_del = d.state_del.filter((k) => !['menus', 'unshown_text', 'dates'].includes(k)); if (!d.state_del.length) delete d.state_del; }
-  if (d.actions_put) { d.actions_put = d.actions_put.filter((a) => a.name !== 'menu'); if (!d.actions_put.length) delete d.actions_put; }
+  // told elsewhere (menus; the elements themselves), or not known in one of the reads
+  const untold = new Set(['menu', ...(partial ? ELEMENT_ACTIONS : []), ...(noAnswer('apps') || noAnswer('front') ? ['activate'] : [])]);
+  const named = (v) => (v.actions || []).map((a) => a.name).filter((n) => !untold.has(n));
+  if (d.actions_put) { d.actions_put = d.actions_put.filter((a) => !untold.has(a.name)); if (!d.actions_put.length) delete d.actions_put; }
   if (eq(named(held), named(next))) delete d.actions_order;
   if (!noMenus && !eq(was, now)) {
     const added = now.filter((m) => !was.includes(m)), gone = was.filter((m) => !now.includes(m));
@@ -806,8 +835,8 @@ export function screenChanges(held, next) {
   drop('state', 'unshown_text');
   if (hashes[0] && hashes[1] && hashes[0] !== hashes[1]) d.unshown = missable.size || [held, next].some((v) => v.context?.unread || v.context?.too_slow) ? 'something this screen leaves out changed, or went unread in one of the reads' : next.state.layer === 'pixels' ? `text this screen leaves out changed: too faint to be sure of, or past the first ${MAX_ELEMENTS}` : `something this screen leaves out changed: a tooltip, a progress or scroll bar, the name, place or state (selected, turned off) of something that isn't listed, or an element past the first ${MAX_ELEMENTS}`;
 
-  const { as_of: _a, ms: _m, person: pp, cut_short: _s, unread: _v, too_slow: _x, may_miss: _y, not_given: ng1 = [], menus_read: _r, ...before } = held.context || {};
-  const { as_of: _b, ms: _n, person: np, cut_short: _t, unread: _w, too_slow: _z, may_miss: _q, not_given: ng2 = [], menus_read: _u, ...after } = next.context || {};
+  const { as_of: _a, ms: _m, person: pp, cut_short: _s, unread: _v, too_slow: _x, may_miss: _y, window_unread: _wu, not_given: ng1 = [], menus_read: _r, ...before } = held.context || {};
+  const { as_of: _b, ms: _n, person: np, cut_short: _t, unread: _w, too_slow: _z, may_miss: _q, window_unread: _wv, not_given: ng2 = [], menus_read: _u, ...after } = next.context || {};
   const context = {};
   if (pp?.active !== np?.active) context.person = np ?? null;
   for (const k of new Set([...Object.keys(before), ...Object.keys(after)])) if (!eq(before[k], after[k])) context[k] = after[k] ?? null;
@@ -816,10 +845,11 @@ export function screenChanges(held, next) {
   if (noAnswer('front')) delete context.front;
 
   const now1 = unreadPart(next), then = unreadPart(held);
-  const unsure = now1 ?? (then && `in the earlier read, ${then}`);
-  const same = !unsure && !Object.keys(d).length && !Object.keys(context).length;
   // what the app holds back even when all is well doesn't make a screen uncertain, but it is what `same` doesn't cover
   const notGiven = [...new Set([...ng1, ...ng2])].sort();
+  const quiet = !Object.keys(d).length && !Object.keys(context).length;
+  const unsure = now1 ?? (then ? `in the earlier read, ${then}` : quiet && rev !== since && !explained(held, next, noMenus || notGiven.length > 0) ? "the two reads differ in something this reply can't name" : null);
+  const same = !unsure && quiet;
   return { diff: { rev, since, ...d, ...(same ? { same: true } : {}), ...(same && notGiven.length ? { not_given: notGiven } : {}), ...(same && next.state?.layer === 'pixels' ? { compared: 'the text found in the picture' } : {}), ...(unsure ? { unsure } : {}), ...(noMenus ? { left_out: ['menus'] } : {}), ...(Object.keys(context).length ? { context } : {}) } };
 }
 
@@ -974,7 +1004,7 @@ export async function look({ app = null, menus = true, host = 'local', me = null
   let dropped = 0, window = null, truncated = false, prot = prot0, menuItems = [], menuMap = new Map();
   const alerts = [];
   const unshown = [], unread = [], dates = [], notGiven = [], mayMiss = [];
-  let hidden = false, slow = false;
+  let hidden = false, slow = false, windowUnread = [];
   let exact = true, cutShort = false, menusRead = Boolean(menus);
   // Blocking alerts first: they are what a person would see on top.
   for (const aw of alertWins) {
@@ -1001,14 +1031,20 @@ export async function look({ app = null, menus = true, host = 'local', me = null
     const w0 = (t.windows || [])[0];
     window = w0 ? { title: w0.title || null, frame: w0.frame || null, minimized: Boolean(w0.minimized) } : null;
     hidden = Boolean(t.hidden);
+    if (!t.ok || (t.unread || []).includes("the app's windows")) windowUnread = ['all', 'title'];
+    else if (w0) {
+      const missedIn = (list) => Object.keys(WINDOW_PARTS).filter((k) => missedAny(new Set(list), WINDOW_PARTS[k]));
+      windowUnread = [...missedIn(missedOf(w0)), ...((t.unread || []).includes('whether a window is minimized') ? ['minimized'] : [])];
+      unread.push(...missedIn(w0.unread || []).map((k) => `the window's ${k === 'frame' ? 'place' : k}`));
+    }
     prot = protection(target, window?.title) || prot0;
     const pr = prune(t.windows || [], { pid: target.pid, max: MAX_ELEMENTS - elements.length, whole: Boolean(t.whole_text) });
     elements.push(...pr.elements);
     unshown.push(...pr.unshown, ...(t.focus_outside ? [['focus', t.focus_outside]] : []));
     unread.push(...(t.unread || []), ...pr.unread); notGiven.push(...pr.notGiven); dates.push(...pr.dates); mayMiss.push(...pr.mayMiss);
-    slow ||= Boolean(t.unchecked);
-    // nothing, not all of it, or no more than the first of it was read
-    if (!t.ok || truncated || pr.dropped || (t.unread || []).includes("the app's windows")) mayMiss.push('*');
+    slow ||= Boolean(t.unchecked || w0?.unchecked);
+    // nothing or not all of it was read
+    if (!t.ok || truncated || (t.unread || []).includes("the app's windows")) mayMiss.push('*');
     exact &&= Boolean(t.whole_text && t.all_values);
     cutShort ||= truncated;
     // A menu-bar app's status items (AXExtrasMenuBar): pressing one opens its menu or panel, no pointer.
@@ -1058,7 +1094,7 @@ export async function look({ app = null, menus = true, host = 'local', me = null
   const note = prot && !prot.read ? `not read: ${prot.why}`
     : !window && target ? `${target.name} has no window on this screen (none open, minimized, or on another Space): open one with menu/press_key, or activate it`
       : !elements.length ? 'this window exposes no accessibility elements (canvas or Electron?): try --layer pixels' : null;
-  const view = uiScreen({ ...base, layer: 'ax', target, window, alerts, elements, dropped, menus: menuItems, prot, truncated, note, unshown: exact ? unshown : null, unread, cutShort, menusRead, dates, notGiven, hidden, slow, mayMiss, ax: { trusted: true, engine: trust.engine, screen_capture: Boolean(trust.screen_capture) } });
+  const view = uiScreen({ ...base, layer: 'ax', target, window, alerts, elements, dropped, menus: menuItems, prot, truncated, note, unshown: exact ? unshown : null, unread, cutShort, menusRead, dates, notGiven, hidden, slow, mayMiss, windowUnread, ax: { trusted: true, engine: trust.engine, screen_capture: Boolean(trust.screen_capture) } });
   // The screen's identity (front app, window, alerts), without the elements, values and frames, which can keep
   // streaming (a folder filling in, a window animating) long after the action has landed.
   const sig = createHash('sha256').update(JSON.stringify([view.focus, window?.title, front?.pid, alerts.map((a) => a.owner)])).digest('hex').slice(0, 12);

@@ -118,6 +118,8 @@ function changesText(prev, next, p) {
 function diffText(d, p) {
   const out = [];
   if (d.focus) out.push(`  ${p.bold(d.focus)}`);
+  const w = d.state?.window;
+  if (w) out.push(`  window${'title' in w ? `: ${w.title ? JSON.stringify(w.title) : 'no title'}` : ''}${w.frame ? `, at ${w.frame[0]},${w.frame[1]}, ${w.frame[2]} by ${w.frame[3]}` : ''}${w.minimized ? ', minimized' : ''}`);
   for (const e of d.put || []) out.push(`  ${lastSeg(e.ref)}${shownValue(e, p)}${e.focused ? `  ${p.cyan('focused')}` : ''}${e.selected ? `  ${p.cyan('selected')}` : ''}${e.enabled === false ? `  ${p.cyan('disabled')}` : ''}`);
   for (const x of d.state?.dates || []) out.push(dateText(x, p));
   for (const ref of d.del || []) out.push(gone(ref, p));
@@ -127,7 +129,7 @@ function diffText(d, p) {
   for (const m of d.menus?.gone || []) out.push(`  ${p.dim(`gone from the menus: ${m}`)}`);
   if (d.menus?.reordered) out.push(p.dim('  the menus are in another order'));
   for (const a of d.state?.alerts || []) out.push(`  alert: ${a.text || a.title || a.owner}`);
-  const also = [...(d.path && !d.focus ? ['path'] : []), ...Object.keys(d.state || {}).filter((k) => k !== 'dates' && (k !== 'alerts' || !d.state.alerts.length)), ...(d.state_del || []), ...Object.keys(d.context || {}), ...(d.order && !d.put && !d.del ? ['the order of the elements'] : []), ...(d.actions_put || d.actions_order ? ['what can be done here'] : [])];
+  const also = [...(d.path && !d.focus ? ['path'] : []), ...Object.keys(d.state || {}).filter((k) => k !== 'dates' && !(k === 'window' && w) && (k !== 'alerts' || !d.state.alerts.length)), ...(d.state_del || []), ...Object.keys(d.context || {}), ...(d.order && !d.put && !d.del ? ['the order of the elements'] : []), ...(d.actions_put || d.actions_order ? ['what can be done here'] : [])];
   if (also.length) out.push(p.dim(`  also changed: ${[...new Set(also)].join(', ')}`));
   if (d.unshown) out.push(p.dim(`  ${d.unshown}`));
   const menus = d.left_out?.includes('menus') ? ' (menus not compared)' : '';

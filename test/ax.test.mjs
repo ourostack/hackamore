@@ -889,6 +889,79 @@ test('--diff: a menu item too slow to check is neither offered nor gone, and the
   for (const now of [{ enabled: false }, null]) assert.deepEqual(U.screenChanges(full, await read(now)).diff.menus, { gone: ['File > Close'] });
 });
 
+test('--diff: a window\'s title and place are told however many items it holds', async () => {
+  const A = [0, 0, 600, 400], B = [30, 20, 600, 400];
+  for (const n of [150, 151, 160]) {
+    const more = Array.from({ length: n - 1 }, (_, k) => ({ p: `w0.${k + 1}`, role: 'AXButton', title: `B${k}`, frame: [40, 40, 40, 20], actions: ['AXPress'] }));
+    const read = (title, frame = A, node = {}) => { const [w] = noteWindow('x', { more, title }); return readWith([{ ...w, frame, ...node }]); };
+    const titles = { none: undefined, draft: 'Draft', other: 'Letter' };
+    for (const [from, to] of [['none', 'draft'], ['draft', 'none'], ['draft', 'other'], ['draft', 'draft'], ['none', 'none']]) {
+      for (const frame of [A, B]) {
+        const why = `${n} items, ${from} to ${to}${frame === B ? ', moved' : ''}`;
+        const { diff } = U.screenChanges(await read(titles[from]), await read(titles[to], frame));
+        if (from === to && frame === A) { assert.deepEqual(Object.keys(diff).sort(), ['rev', 'same', 'since'], why); continue; }
+        assert.equal(diff.same, undefined, why);
+        assert.equal(diff.unsure, undefined, why);
+        assert.deepEqual(diff.state.window, { title: titles[to] || null, frame }, why);
+        assert.equal(diff.focus, from === to ? undefined : titles[to] || 'Finder', why);
+        assert.equal(diff.put, undefined, why);
+        assert.match(D.replyText({ diff }), new RegExp(`window: ${titles[to] ? `"${titles[to]}"` : 'no title'}, at ${frame[0]},${frame[1]}, 600 by 400`), why);
+      }
+    }
+    const seen = await read('Draft');
+    for (const [node, why] of [[{ unread: ['AXTitle'] }, /the window's title/], [{ unchecked: ['AXTitle'] }, /too slow to check/]]) {
+      const blind = await read(undefined, A, node), moved = await read(undefined, B, node);
+      for (const [a, b] of [[seen, blind], [blind, seen]]) {
+        const { diff } = U.screenChanges(a, b);
+        assert.match(diff.unsure, why, `${n} items`);
+        assert.deepEqual([diff.same, diff.focus, diff.path, diff.state], [undefined, undefined, undefined, undefined], `${n} items: no change is claimed`);
+      }
+      assert.deepEqual(U.screenChanges(seen, moved).diff.state, { window: { frame: B } }, `${n} items: the move is still told`);
+    }
+    const lost = await read('Letter', undefined, { frame: undefined, unread: ['AXPosition'] });
+    const { diff } = U.screenChanges(seen, lost);
+    assert.match(diff.unsure, /the window's place/);
+    assert.deepEqual([diff.focus, diff.state.window], ['Letter', { title: 'Letter' }], `${n} items: the title is still told`);
+  }
+});
+
+test('--diff: windows that could not be read are not called closed', async () => {
+  const was = await readWith(noteWindow('x'));
+  for (const tree of [{ windows: [], unread: ["the app's windows"] }, { ok: false, error: 'timeout', windows: [] }]) {
+    const { diff } = U.screenChanges(was, await readWith(noteWindow('x'), { tree }));
+    assert.deepEqual([diff.same, diff.focus, diff.path, diff.state, diff.state_del], [undefined, undefined, undefined, undefined, undefined], JSON.stringify(diff));
+    assert.ok(diff.unsure);
+  }
+  const small = await readWith([{ ...noteWindow('x')[0], minimized: true }]);
+  const blind = U.screenChanges(small, await readWith(noteWindow('x'), { tree: { unread: ['whether a window is minimized'] } })).diff;
+  assert.deepEqual([blind.same, blind.state], [undefined, undefined]);
+  assert.match(blind.unsure, /minimized/);
+});
+
+test('--diff: in a window with more items than are listed, a new order and a new app to switch to are told', async () => {
+  const button = (k) => ({ p: `w0.${k + 1}`, role: 'AXButton', title: `B${k}`, frame: [40, 40, 40, 20], actions: ['AXPress'] });
+  const all = Array.from({ length: 160 }, (_, k) => button(k));
+  const swapped = [all[1], all[0], ...all.slice(2)];
+  const [a, b] = await screens(noteWindow('x', { more: all }), noteWindow('x', { more: swapped }));
+  const { diff } = U.screenChanges(a, b);
+  assert.equal(diff.same, undefined);
+  assert.deepEqual(diff.order.slice(0, 3), ['textarea[Note]', 'button[B1]', 'button[B0]']);
+  assert.match(D.replyText({ diff }), /the order of the elements/);
+  const installed = { ...a, rev: 'later', actions: a.actions.map((x) => (x.name === 'press_key' ? { ...x, title: 'new' } : x)) };
+  assert.deepEqual(U.screenChanges(a, installed).diff.actions_put?.map((x) => x.name), ['press_key']);
+});
+
+test('--diff: two reads with different hashes are never the same without a stated reason', async () => {
+  const [a] = await screens(noteWindow('x'));
+  const { diff } = U.screenChanges(a, { ...a, rev: 'later', added_by_a_newer_agent: 1 });
+  assert.equal(diff.same, undefined);
+  assert.match(diff.unsure, /differ in something this reply can't name/);
+  const dates = [{ label: 'Start', value: '1', frame: [0, 0, 9, 9] }, { label: 'End', value: '2', frame: [0, 9, 9, 9] }];
+  const withDates = (list, rev, more) => ({ ...a, rev, state: { ...a.state, dates: list }, context: { ...a.context, ...more } });
+  assert.ok(U.screenChanges(withDates(dates, 'one'), withDates([...dates].reverse(), 'two')).diff.unsure);
+  assert.ok(U.screenChanges(withDates(dates, 'one', { menus_read: false }), withDates([...dates].reverse(), 'two')).diff.unsure, 'uncompared menus explain only the menus');
+});
+
 test('--diff: an element that could not be read or found is not called gone or changed', async () => {
   const page = (one, two) => noteWindow('x', { more: [
     { p: 'w0.1', role: 'AXButton', title: 'Send', enabled: true, frame: [0, 0, 40, 20], actions: ['AXPress'], ...one },
