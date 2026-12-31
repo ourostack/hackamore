@@ -29,7 +29,8 @@ export function pixelElements(lines, { minConf = 0.3, max = U.MAX_ELEMENTS } = {
     const [x, y, w, h] = l.box;
     if (w <= 0 || h <= 0) continue;
     const short = label.length > 60 ? `${label.slice(0, 59)}…` : label;
-    out.push({ role: 'text', label: short, frame: [x, y, w, h], can: ['click'], full: `text[${short.replace(/[[\]]/g, '')}]`, at: { box: [x, y, w, h] } });
+    const whole = String(l.text) === short ? {} : { whole_text: { chars: String(l.text).length, hash: U.sha12(String(l.text)) } };
+    out.push({ role: 'text', label: short, ...whole, frame: [x, y, w, h], can: ['click'], full: `text[${short.replace(/[[\]]/g, '')}]`, at: { box: [x, y, w, h] } });
   }
   // reading order: top to bottom, then left to right (rows within half a line height)
   out.sort((a, b) => (Math.abs(a.frame[1] - b.frame[1]) < Math.min(a.frame[3], b.frame[3]) / 2 ? a.frame[0] - b.frame[0] : a.frame[1] - b.frame[1]));
@@ -59,9 +60,12 @@ export function pixelFront(elements, shot = {}) {
 }
 
 export function pixelScreen({ host, shot, lines, gate = null, driver = 'unknown', ms = null, errors = [], secrets = [], now = Date.now() }) {
-  const elements = pixelElements(lines);
+  const all = pixelElements(lines, { max: Infinity });
+  const elements = all.slice(0, U.MAX_ELEMENTS);
+  // what OCR saw and this screen leaves out: lines past the limit, and those it was too unsure of
+  const unshown = [...all.slice(U.MAX_ELEMENTS).map((e) => [e.label, e.whole_text, e.frame]), ...(lines || []).filter((l) => l.conf != null && l.conf < 0.3).map((l) => l.text)];
   const gv = gate && !('open' in gate) ? { ...G.verdict(gate), idle: gate.idle } : gate;
-  const view = U.uiScreen({ host, layer: 'pixels', elements, gate: gv, secrets, errors, now, note: `pixels from ${driver}: text found by OCR, clicked at the centre of its box; click also takes x/y in the screenshot's pixels` });
+  const view = U.uiScreen({ host, layer: 'pixels', elements, unshown, gate: gv, secrets, errors, now, note: `pixels from ${driver}: text found by OCR, clicked at the centre of its box; click also takes x/y in the screenshot's pixels` });
   view.state.screen = { width: shot.width, height: shot.height, source: driver };
   view.focus = 'screen';
   view.path = ['mac', host, 'screen'];
@@ -325,7 +329,7 @@ function screencapture(file) {
 
 // A Mac's own screen, from the agent: needs Screen Recording (screenshot) and Accessibility (input).
 export async function localDriver(E, { cache = U.CACHE } = {}) {
-  const t = await E.req('trust');
+  const t = await U.trustOf(E);
   if (!t.ok || !t.screen_capture || !t.ax) return null;
   const scale = t.screens?.[0]?.scale || 1;
   const pt = (v) => v / scale;
