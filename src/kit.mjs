@@ -42,12 +42,13 @@ export const cli = defineCli({
 });
 
 // A --dry-run answer: what would run, on which target, and who would see it. Nothing is sent or run.
-export function planOutcome(name) {
+export function planOutcome(name, app = null) {
   const c = commands.find((x) => x.name === name);
   const others = c.effect === 'others';
-  const summary = `Would run ${name} on the front app, resolved at run time: ${c.summary} Nothing was sent.`
+  const target = app ? `${JSON.stringify(app)}, if it is running` : 'the front app, resolved at run time';
+  const summary = `Would run ${name} on ${target}: ${c.summary} Nothing was sent.`
     + (others ? ' Other people will see it if it runs.' : '');
-  return outcome({ action: name, state: 'planned', effect: others ? 'others' : 'private', audience: others ? { only: false, who: 'the people in the front app, resolved at run time' } : undefined, summary });
+  return outcome({ action: name, state: 'planned', effect: others ? 'others' : 'private', audience: others ? { only: false, who: `the people in ${target}` } : undefined, summary });
 }
 
 export const COMMAND_NAMES = commands.map((c) => c.name);

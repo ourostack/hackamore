@@ -81,6 +81,7 @@ test('--tty: the screen is a tree nested by frame, and a replay shows only what 
   assert.equal(text, ['✓ click button[7]', '  #0 statictext[Edit field]  = "7"', '  9 ms'].join('\n'));
   assert.match(D.replyText({ ok: false, refused: 'input-invalid', message: "the input isn't JSON" }), /^✗ input-invalid: the input isn't JSON/);
   assert.match(D.replyText({ ok: false, error: { code: 'input-invalid', problem: 'nope', fix: 'use button[7]' } }), /✗ input-invalid: nope\n {2}fix: use button\[7\]/);
+  assert.match(D.replyText({ ok: false, steps: [], error: { code: 'app-not-running', problem: "Example isn't running", fix: 'open the app' } }), /✗ app-not-running: Example isn't running\n {2}fix: open the app/);
 });
 
 test('--tty --diff: what changed and what is gone, one line each, and why there was nothing to compare', () => {
