@@ -78,8 +78,8 @@ test('--diff in a real window: dates, selected text, tabs and a value of no know
     same(await ls(), `after ${name}`);
   }
 
-  // each of these answers a plain failure for one thing, before and after that thing changes
-  for (const name of ['disclosuretriangle', 'button', 'group[Picked]', 'group[Children]']) {
+  // each of these fails to answer for one thing, before and after that thing changes
+  for (const name of ['disclosuretriangle[Value]', 'button', 'group[Picked]', 'group[Children]']) {
     await click('Next broken');
     const d = await click('Change broken');
     assert.equal(d.same, undefined, `${name}: ${JSON.stringify(d)}`);

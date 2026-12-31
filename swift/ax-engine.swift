@@ -70,6 +70,13 @@ func readable(_ v: Any) -> Any? {
   return CFGetTypeID(v as AnyObject) == AXUIElementGetTypeID() ? v : nil
 }
 
+func axError(_ v: AnyObject) -> AXError? {
+  guard CFGetTypeID(v) == AXValueGetTypeID(), AXValueGetType(v as! AXValue) == .axError else { return nil }
+  var e = AXError.success
+  AXValueGetValue(v as! AXValue, .axError, &e)
+  return e
+}
+
 // `unread` names the attributes the app has but didn't give in a form we can read, so a caller knows it can't tell.
 // `other` holds what an app gives where text belongs but in another form (a date), apart from the texts that name things.
 func copyMany(_ el: AXUIElement) -> [String: Any] {
@@ -80,7 +87,14 @@ func copyMany(_ el: AXUIElement) -> [String: Any] {
   guard AXUIElementCopyMultipleAttributeValues(el, readAttrs as CFArray, AXCopyMultipleAttributeOptions(rawValue: 0), &vals) == .success,
         let arr = vals as? [AnyObject] else { return ["unread": ["everything"]] }
   for (i, attr) in readAttrs.enumerated() where i < arr.count {
-    let v = arr[i], name = attr as String
+    var v = arr[i]
+    let name = attr as String
+    // Asked for many at once, a value the app failed to give comes back as "no value". Asked alone, it says it failed.
+    if axError(v) == .noValue, compared(name, role: out["AXRole"] as? String) {
+      var one: CFTypeRef?
+      var e = AXUIElementCopyAttributeValue(el, attr, &one)
+      if e == .success { v = one ?? kCFNull } else if let x = AXValueCreate(.axError, &e) { v = x }
+    }
     if CFGetTypeID(v) == AXValueGetTypeID() {
       let ax = v as! AXValue
       switch AXValueGetType(ax) {
@@ -89,8 +103,7 @@ func copyMany(_ el: AXUIElement) -> [String: Any] {
       case .cgRect: var r = CGRect.zero; AXValueGetValue(ax, .cgRect, &r); out[name] = r
       case .cfRange: var r = CFRange(); AXValueGetValue(ax, .cfRange, &r); out[name] = r
       case .axError:
-        var e = AXError.success
-        AXValueGetValue(ax, .axError, &e)
+        let e = axError(v) ?? .failure
         let role = out["AXRole"] as? String
         if notThere.contains(e) || !compared(name, role: role) { continue }
         if e == .failure && quietFailure(name, role: role) { notGiven.append(name) } else { unread.append(name) }

@@ -755,6 +755,17 @@ test('--diff: what is selected, turned off or moved counts on things the screen 
   }
 });
 
+// Seen in every AppKit window on macOS 15: the zoom button gains it after the first read.
+test('--diff: the empty group macOS adds inside a title bar button is no change, but anything it says is', async () => {
+  const bar = (kids) => noteWindow('x', { more: [{ p: 'w0.1', role: 'AXButton', subrole: 'AXFullScreenButton', frame: [40, 0, 14, 16], actions: ['AXPress'], children: kids }] });
+  const group = { p: 'w0.1.0', role: 'AXGroup', frame: [40, 0, 14, 16] };
+  const [none, some, moved, picked, unread] = await screens(bar([]), bar([group]), bar([{ ...group, frame: [45, 0, 14, 16] }]), bar([{ ...group, selected: true }]), bar([{ ...group, unread: ['everything'] }]));
+  assert.equal(U.screenChanges(none, some).diff.same, true);
+  assert.equal(U.screenChanges(some, moved).diff.same, true);
+  assert.equal(U.screenChanges(some, picked).diff.same, undefined);
+  assert.equal(U.screenChanges(some, unread).diff.same, undefined);
+});
+
 test('--diff: other changes nothing on the screen shows are never "same"', async () => {
   const group = (more) => noteWindow('x', { more: [{ p: 'w0.1', role: 'AXGroup', desc: 'Box', frame: [0, 0, 90, 20], ...more }] });
   const inside = (value) => ({ frame: [0, 0, 90, 0], children: [{ p: 'w0.1.0', role: 'AXStaticText', value, frame: [0, 0, 40, 20] }] });

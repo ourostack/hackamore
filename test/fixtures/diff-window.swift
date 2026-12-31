@@ -18,7 +18,8 @@ final class Tile: NSView {
   override func isAccessibilityEnabled() -> Bool { !off }
 }
 
-// An exception while answering is what the accessibility client gets as a plain failure (kAXErrorFailure).
+// An exception while answering reaches the reader as a plain failure (kAXErrorFailure) when it asks for that one thing,
+// and as "no value" when it asks for many at once.
 final class Broken: NSView {
   let fails: String
   var changed = false
@@ -27,11 +28,11 @@ final class Broken: NSView {
   func check(_ what: String) { if fails == what { NSException(name: .genericException, reason: "no \(what)").raise() } }
   override func isAccessibilityElement() -> Bool { true }
   override func accessibilityRole() -> NSAccessibility.Role? { fails == "Value" ? .disclosureTriangle : fails == "Title" ? .button : .group }
-  override func accessibilityLabel() -> String? { ["Picked", "Children"].contains(fails) ? fails : nil }
-  override func accessibilityValue() -> Any? { check("Value"); return changed ? 1 : 0 }
-  override func accessibilityTitle() -> String? { check("Title"); return changed ? "After" : "Before" }
-  override func isAccessibilitySelected() -> Bool { check("Picked"); return changed }
-  override func accessibilityChildren() -> [Any]? { check("Children"); return changed ? [Tile()] : [] }
+  override func accessibilityLabel() -> String? { fails == "Title" ? nil : fails }
+  override func accessibilityValue() -> Any? { check("Value"); return fails == "Value" && changed ? 1 : 0 }
+  override func accessibilityTitle() -> String? { check("Title"); return fails == "Title" ? (changed ? "After" : "Before") : nil }
+  override func isAccessibilitySelected() -> Bool { check("Picked"); return fails == "Picked" && changed }
+  override func accessibilityChildren() -> [Any]? { check("Children"); return fails == "Children" && changed ? [Tile()] : [] }
 }
 
 final class Delegate: NSObject, NSApplicationDelegate {

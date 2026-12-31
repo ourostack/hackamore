@@ -375,7 +375,7 @@ export function prune(windows, { pid = 0, max = MAX_ELEMENTS, scope = '', whole 
   // named by what it is, not by its path or place, so a new window title or element isn't a change here
   const leaveOut = (name, rest) => { const n = (nth.get(name) || 0) + 1; nth.set(name, n); if (rest.length) unshown.push([name, n, ...rest]); };
   // `bare`: inside something of no size. What is visible there isn't listed, only compared.
-  const walk = (n, trail, clip, parentLabel, bare = false) => {
+  const walk = (n, trail, clip, parentLabel, bare = false, inControl = false) => {
     const role = roleOf(n);
     const label = labelOf(n);
     const f = Array.isArray(n.frame) ? n.frame : null;
@@ -444,14 +444,17 @@ export function prune(windows, { pid = 0, max = MAX_ELEMENTS, scope = '', whole 
         if (d.value === other.AXValue) delete other.AXValue;
       }
       const { rest } = hiddenText(n, null, { parentLabel, skipTitle: front && !n.whole?.title });
-      leaveOut(role, [...rest, ...extra(), ['state', stateOf(n, !front)], ...(n.selection ? [['selection', inOrder(n.selection)]] : [])]);
+      const said = [...rest, ...extra(), ...(n.selection ? [['selection', inOrder(n.selection)]] : [])];
+      // macOS adds an empty group inside a title bar button once something has read the window: no change in the app
+      const empty = inControl && !said.length && !n.unread && !Object.keys(stateOf(n, false)).length;
+      if (!empty) leaveOut(role, [...said, ['state', stateOf(n, !front)]]);
     }
     // Landmarks name the path; unnamed plain containers don't, so a ref doesn't change when a group is added.
     const landmark = isWindow || (LANDMARK.has(role) && (!NAMED_LANDMARK.has(role) || label));
     const nextTrail = landmark && !keep ? full : keep ? full : trail;
     const nextClip = SCROLLERS.has(role) && f ? f : clip;
     const nextParentLabel = keep || landmark ? label : parentLabel;
-    for (const k of n.children || []) walk(k, nextTrail, nextClip, nextParentLabel, bare || Boolean(zero && !isWindow));
+    for (const k of n.children || []) walk(k, nextTrail, nextClip, nextParentLabel, bare || Boolean(zero && !isWindow), inControl || Boolean(CTRL_SUB[n.subrole]));
   };
   for (const w of windows || []) walk(w, [], null, null);
   // Shortest unique ref: the last segment, then more of the path, then an occurrence number.
