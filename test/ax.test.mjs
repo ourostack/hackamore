@@ -946,6 +946,15 @@ test('--diff: only the dates that changed are listed, and a removed one is named
   assert.doesNotMatch(r.text, /Start|gone/);
   assert.deepEqual(told(start, both).changed, [['End', '2027-03-05T09:00:00Z']]);
   assert.deepEqual(told(both, swapped).gone, [first]);
+
+  // the one with the focus is an element too
+  const focused = (who, day) => noteWindow('x', { more: ['Start', 'End'].map((label, k) => ({ p: `w0.${k + 1}`, role: 'AXDateTimeArea', desc: label, other: { AXValue: `2027-03-0${day + k}T09:00:00Z` }, frame: [0, 30 * k, 90, 20], ...(label === who ? { focused: true } : {}) })) });
+  const [onStart, onEnd, moved] = await screens(focused('Start', 4), focused('End', 4), focused('End', 5));
+  const { diff } = U.screenChanges(onStart, onEnd);
+  assert.deepEqual([diff.del, diff.dates_gone, diff.same], [undefined, undefined, undefined], JSON.stringify(diff));
+  assert.deepEqual(diff.state.dates.map((x) => [x.label, x.focused]), [['Start', undefined], ['End', true]]);
+  assert.deepEqual(told(onEnd, moved).changed.map((x) => x[1].slice(0, 10)), ['2027-03-05', '2027-03-06']);
+  assert.equal(U.screenChanges(onEnd, onEnd).diff.same, true);
 });
 
 test('--diff: what a password field holds is in neither the screen nor a hash', async () => {

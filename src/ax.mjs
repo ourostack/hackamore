@@ -393,11 +393,12 @@ const PART_KEYS = { value: ['value', 'whole_text'], frame: ['frame', 'can'], act
 // hidden `at` ({ pid, p }) that only the Mac running the engine uses. Pure, so tests drive it with fixtures. `unshown`
 // lists what is on the screen but not in the elements, `unread` what holds something the engine couldn't read, `mayMiss` the
 // roles that could be here without being listed under their own name ('*': any); `whole: false`
-// says the engine is too old to know a text's length. `dates`: date fields that aren't elements. They are kept apart
+// says the engine is too old to know a text's length. `dates`: every date field in view. They are kept apart
 // because an element more would rename and renumber the ones saved journeys name. `notGiven`: what the app holds back
 // even when nothing is wrong ("description of image").
 export function prune(windows, { pid = 0, max = MAX_ELEMENTS, scope = '', whole = true } = {}) {
   const out = [], unshown = [], unread = [], dates = [], notGiven = new Set(), mayMiss = new Set(), nth = new Map();
+  const dateOf = (n, { label, value }, cut, missed) => { const parts = partsMissed(n, missed); return { label, value, ...stateOf(n), ...(n.app_focus ? { focused: true } : {}), ...(cut ? { whole_text: cut } : {}), ...(parts.length ? { unread: parts } : {}) }; };
   // named by what it is, not by its path or place, so a new window title or element isn't a change here
   const leaveOut = (name, rest) => { const n = (nth.get(name) || 0) + 1; nth.set(name, n); if (rest.length) unshown.push([name, n, ...rest]); };
   // `bare`: inside something of no size. What is visible there isn't listed, only compared.
@@ -469,14 +470,15 @@ export function prune(windows, { pid = 0, max = MAX_ELEMENTS, scope = '', whole 
       if (hidden.whole) e.whole_text = hidden.whole;
       leaveOut(mySeg, [...hidden.rest, ...extra()]);
       out.push(e);
+      // a date field is an element only while it has the focus, so it is told as a date all the same
+      if (role === 'datetimearea' && !secret) dates.push(dateOf(n, { label: e.label, value: e.value ?? null }, hidden.whole, missed));
     } else if (visible) {
       const front = n === windows[0] && !scope; // its title and frame are the screen's `window`
       const date = role === 'datetimearea' && !secret ? { role, label: label || null, value: clean(other.AXValue ?? rawText(n, 'value'), 120) } : null;
       const { rest, whole: cut } = hiddenText(n, date, { parentLabel, skipTitle: front && !n.whole?.title, chars: whole });
       if (date) {
         if (date.value === other.AXValue) delete other.AXValue;
-        const parts = partsMissed(n, missed);
-        dates.push({ label: date.label, value: date.value, ...stateOf(n), ...(n.app_focus ? { focused: true } : {}), ...(cut ? { whole_text: cut } : {}), ...(parts.length ? { unread: parts } : {}) });
+        dates.push(dateOf(n, date, cut, missed));
       }
       const said = [...rest, ...extra().filter(([k]) => !date || k !== 'app_focus'), ...(n.selection ? [['selection', inOrder(n.selection)]] : [])];
       // macOS adds an empty group inside a title bar button once something has read the window: no change in the app
@@ -770,6 +772,8 @@ export function screenChanges(held, next) {
     d.put = d.put.filter((e) => !was.has(e.ref) || differs(was.get(e.ref), e));
     if (!d.put.length) delete d.put;
   }
+  // a date field that lost the focus is no longer an element, but it is still there
+  if (d.del) { d.del = d.del.filter((ref) => !(next.state?.dates || []).some((x) => ref.split(' > ').at(-1).replace(/#\d+$/, '') === seg('datetimearea', x.label))); if (!d.del.length) delete d.del; }
   const lost = (d.del || []).filter((ref) => mayBeThere(roleIn(ref)));
   if (lost.length) { d.del = d.del.filter((ref) => !lost.includes(ref)); if (!d.del.length) delete d.del; }
   if (lost.length || missable.has('*')) for (const k of ['order', 'actions_put', 'actions_order']) delete d[k];
