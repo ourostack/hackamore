@@ -9,6 +9,14 @@ final class Odd: NSView {
   override func accessibilityValue() -> Any? { held }
 }
 
+// Its value is the time of the read, as Calendar's month gives on macOS 26: nothing on the screen changes.
+final class Clock: NSView {
+  override func isAccessibilityElement() -> Bool { true }
+  override func accessibilityRole() -> NSAccessibility.Role? { .group }
+  override func accessibilityLabel() -> String? { "Clock" }
+  override func accessibilityValue() -> Any? { Date() }
+}
+
 final class Tile: NSView {
   var picked = false, off = false
   override func isAccessibilityElement() -> Bool { true }
@@ -58,7 +66,7 @@ final class Delegate: NSObject, NSApplicationDelegate {
     note.setSelectedRange(NSRange(location: 0, length: 0))
     for name in ["One", "Two"] { let t = NSTabViewItem(identifier: name); t.label = name; t.view = NSView(); tabs.addTabViewItem(t) }
     tiles[0].picked = true
-    for v in [picker, note, tabs] + tiles as [NSView] { window.contentView!.addSubview(v) }
+    for v in [picker, note, tabs, Clock(frame: NSRect(x: 250, y: 370, width: 40, height: 28))] + tiles as [NSView] { window.contentView!.addSubview(v) }
     for (i, (title, act)) in [("Next day", #selector(nextDay)), ("Second tab", #selector(secondTab)), ("Nothing", #selector(nothing)), ("Show odd", #selector(showOdd)), ("Change odd", #selector(changeOdd)), ("Pick tile", #selector(pickTile)), ("Disable tile", #selector(disableTile)), ("Move tile", #selector(moveTile)), ("Next broken", #selector(nextBroken)), ("Change broken", #selector(changeBroken))].enumerated() {
       let b = NSButton(title: title, target: self, action: act)
       b.frame = NSRect(x: 10 + i % 5 * 108, y: 20 + i / 5 * 36, width: 106, height: 30)

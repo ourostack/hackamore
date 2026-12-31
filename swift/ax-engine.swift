@@ -70,6 +70,11 @@ func readable(_ v: Any) -> Any? {
   return CFGetTypeID(v as AnyObject) == AXUIElementGetTypeID() ? v : nil
 }
 
+// Time this request has spent asking again (see copyMany). A tree read gets that much longer, so a slow app still gives as
+// many elements; past the limit it stops asking and says that some answers went unchecked.
+var askedAgain = 0.0, unchecked = false
+let askAgainFor = 1.0 // seconds; a usual window takes under 0.1, and with the walk's own 1.5 this stays inside the 5 s a request may take (hackamore#1192, 2026-12)
+
 func axError(_ v: AnyObject) -> AXError? {
   guard CFGetTypeID(v) == AXValueGetTypeID(), AXValueGetType(v as! AXValue) == .axError else { return nil }
   var e = AXError.success
@@ -79,7 +84,7 @@ func axError(_ v: AnyObject) -> AXError? {
 
 // `unread` names the attributes the app has but didn't give in a form we can read, so a caller knows it can't tell.
 // `other` holds what an app gives where text belongs but in another form (a date), apart from the texts that name things.
-func copyMany(_ el: AXUIElement) -> [String: Any] {
+func copyMany(_ el: AXUIElement, confirm: Set<String>? = nil) -> [String: Any] {
   var out: [String: Any] = [:]
   var unread: [String] = [], notGiven: [String] = []
   var other: [String: Any] = [:]
@@ -90,10 +95,14 @@ func copyMany(_ el: AXUIElement) -> [String: Any] {
     var v = arr[i]
     let name = attr as String
     // Asked for many at once, a value the app failed to give comes back as "no value". Asked alone, it says it failed.
-    if axError(v) == .noValue, compared(name, role: out["AXRole"] as? String) {
-      var one: CFTypeRef?
-      var e = AXUIElementCopyAttributeValue(el, attr, &one)
-      if e == .success { v = one ?? kCFNull } else if let x = AXValueCreate(.axError, &e) { v = x }
+    if axError(v) == .noValue, confirm?.contains(name) ?? compared(name, role: out["AXRole"] as? String) {
+      if askedAgain < askAgainFor {
+        let t0 = Date()
+        var one: CFTypeRef?
+        var e = AXUIElementCopyAttributeValue(el, attr, &one)
+        if e == .success { v = one ?? kCFNull } else if let x = AXValueCreate(.axError, &e) { v = x }
+        askedAgain += Date().timeIntervalSince(t0)
+      } else { unchecked = true }
     }
     if CFGetTypeID(v) == AXValueGetTypeID() {
       let ax = v as! AXValue
@@ -114,6 +123,12 @@ func copyMany(_ el: AXUIElement) -> [String: Any] {
       out[name] = v
     }
     if textAttrs.contains(name), let x = out[name], rawText(x) == nil {
+      // Calendar's month gives the time of the read, new each time (macOS 26): a clock, and no change on the screen
+      if let d = x as? Date, abs(d.timeIntervalSinceNow) < 5, let again = copyOne(el, name) as? Date, again != d, abs(again.timeIntervalSinceNow) < 5 {
+        other[name] = "the current time"
+        out[name] = nil
+        continue
+      }
       let r = readable(x)
       if let t = r as? String { other[name] = t }
       if r == nil { unread.append(name) }
@@ -279,7 +294,7 @@ func node(_ el: AXUIElement, path: String, depth: Int, maxDepth: Int, maxChildre
     let nextClip: CGRect? = scrollRoles.contains(role) ? (rect.map { r in clip.map { $0.intersection(r) } ?? r }) : clip
     var out: [[String: Any]] = []
     for (i, k) in kids.prefix(maxChildren).enumerated() {
-      if budget.nodes <= 0 || Date() > budget.deadline { budget.truncated = true; break }
+      if budget.nodes <= 0 || Date() > budget.deadline.addingTimeInterval(askedAgain) { budget.truncated = true; break }
       out.append(node(k, path: "\(path).\(prefix)\(i)", depth: depth + 1, maxDepth: maxDepth, maxChildren: maxChildren, budget: &budget, clip: nextClip))
       if let c = chosen, CFEqual(k, c) { out[out.count - 1]["selected"] = true }
     }
@@ -379,8 +394,9 @@ func role(_ el: AXUIElement) throws -> String? {
   return v as? String
 }
 
+let menuAttrs: Set<String> = ["AXTitle", "AXEnabled", "AXChildren"]
 // A menu or item whose name or state couldn't be read is still listed, marked `unread`, so its absence isn't taken for a change.
-func unreadMenu(_ a: [String: Any]) -> Bool { (a["unread"] as? [String] ?? []).contains { ["everything", "AXTitle", "AXEnabled", "AXChildren"].contains($0) } }
+func unreadMenu(_ a: [String: Any]) -> Bool { (a["unread"] as? [String] ?? []).contains { $0 == "everything" || menuAttrs.contains($0) } }
 
 func menus(pid: pid_t, depth: Int) -> [[String: Any]] {
   let app = appElement(pid)
@@ -392,7 +408,7 @@ func menus(pid: pid_t, depth: Int) -> [[String: Any]] {
   var out: [[String: Any]] = []
   guard let tops = listed(bar, "AXChildren") else { return [["p": "m", "title": "", "unread": true]] }
   for (i, item) in tops.enumerated() {
-    let a = copyMany(item)
+    let a = copyMany(item, confirm: menuAttrs)
     if unreadMenu(a) { out.append(["p": "m\(i)", "title": str(a["AXTitle"]) ?? "", "unread": true]); continue }
     guard let t = str(a["AXTitle"]) else { continue }
     var m: [String: Any] = ["p": "m\(i)", "title": t]
@@ -400,7 +416,7 @@ func menus(pid: pid_t, depth: Int) -> [[String: Any]] {
       var items: [[String: Any]] = []
       guard let all = listed(menu, "AXChildren") else { m["unread"] = true; out.append(m); continue }
       for (j, mi) in all.enumerated() {
-        let b = copyMany(mi)
+        let b = copyMany(mi, confirm: menuAttrs)
         if unreadMenu(b) { items.append(["p": "m\(i).\(j)", "title": "", "unread": true]); continue }
         guard let mt = str(b["AXTitle"]) else { continue }
         var x: [String: Any] = ["p": "m\(i).\(j)", "title": mt]
@@ -559,6 +575,7 @@ func pidArg(_ r: [String: Any]) -> pid_t? {
 
 func handle(_ r: [String: Any]) -> [String: Any] {
   let op = r["op"] as? String ?? ""
+  if op != "ocr" { askedAgain = 0; unchecked = false } // text recognition runs beside the others
   let trusted = AXIsProcessTrusted()
   let needsAX: Set<String> = ["appwindows", "tree", "menus", "extras", "perform", "set", "focus", "raise", "key", "type", "click", "scroll", "sysfocus"]
   if needsAX.contains(op) && !trusted {
@@ -659,7 +676,6 @@ func handle(_ r: [String: Any]) -> [String: Any] {
     var missed: [String] = []
     if given == nil { missed.append("the app's windows") }
     if fe != .success && !notThere.contains(fe) { missed.append("what has the keyboard focus") }
-    if !missed.isEmpty { o["unread"] = missed }
     // the focus is on something the walk didn't meet: outside the part in view, or drawn by another process
     if let f = budget.focus {
       let a = copyMany(f)
@@ -668,6 +684,8 @@ func handle(_ r: [String: Any]) -> [String: Any] {
     }
     if NSRunningApplication(processIdentifier: pid)?.isHidden == true { o["hidden"] = true }
     if r["menus"] as? Bool == true { o["menus"] = menus(pid: pid, depth: r["menuDepth"] as? Int ?? 1) }
+    if unchecked { missed.append("empty answers there was no time to ask about again") }
+    if !missed.isEmpty { o["unread"] = missed }
     return o
   case "extras":
     // The status items of a menu-bar app, and the menu each opens when it is open: { p, title, desc, items }.
@@ -694,7 +712,7 @@ func handle(_ r: [String: Any]) -> [String: Any] {
       if let u = a["unread"] { x["unread"] = u }
       out.append(x)
     }
-    return ["ok": true, "extras": out]
+    return unchecked ? ["ok": true, "extras": out, "unread": true] : ["ok": true, "extras": out]
   case "menus":
     guard let pid = pidArg(r) else { return ["ok": false, "error": "no-app"] }
     return ["ok": true, "menus": menus(pid: pid, depth: r["depth"] as? Int ?? 1)]
