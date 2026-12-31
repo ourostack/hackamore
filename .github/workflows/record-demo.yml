@@ -4,17 +4,16 @@ name: Record the demo
 # the Actions tab; a push that changes the recorder, the tape or this workflow runs it too.
 on:
   workflow_dispatch:
-  push:
-    paths:
-      - scripts/record-demo-session.mjs
-      - demo/demo.tape
-      - .github/workflows/record-demo.yml
 permissions:
   contents: read
 jobs:
   record:
     name: record a real Calculator session
-    runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v5
@@ -42,10 +41,12 @@ jobs:
           sleep 3
           node bin/hackamore.mjs gate wait --max-min 5
       - run: node scripts/record-demo-session.mjs
+      - run: node scripts/proof-1195.mjs
+      - run: node --test test/*.test.mjs
       - run: node bin/hackamore.mjs demo --json
       - uses: actions/upload-artifact@v4
         with:
-          name: calculator-session
+          name: calculator-session-${{ matrix.os }}
           path: demo/calculator.session.jsonl
           if-no-files-found: error
   gif:
@@ -60,7 +61,7 @@ jobs:
           node-version: "22.18"
       - uses: actions/download-artifact@v4
         with:
-          name: calculator-session
+          name: calculator-session-macos-26
           path: demo
       - uses: charmbracelet/vhs-action@v2
         with:
