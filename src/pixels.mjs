@@ -297,8 +297,9 @@ export async function pixelBatch(steps, opts) {
       while (!ok(lk) && Date.now() < end) lk = await fresh();
       if (!ok(lk)) {
         code = 1;
-        results.push({ n, until: st.until, ok: false, failed: 'until-not-met', ms: Date.now() - ts });
-        reply = { ok: false, failed: 'until-not-met', step: n, until: st.until };
+        const message = U.untilMessage(st.until, { view: lk.view, elements: lk.elements }, holds);
+        results.push({ n, until: st.until, ok: false, failed: 'until-not-met', message, ms: Date.now() - ts });
+        reply = { ok: false, failed: 'until-not-met', message, step: n, until: st.until };
         break;
       }
       if (!st.action) results.push({ n, until: st.until, ok: true, ms: Date.now() - ts });

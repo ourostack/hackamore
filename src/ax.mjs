@@ -1017,6 +1017,13 @@ export async function act(action, input = {}, opts = {}) {
 // on the screen), which names an element the way `element` does (ref, label or #index), so a condition survives
 // the indexes moving as a screen fills in. A value with line breaks matches as it is, or with each break written as a
 // space: journeys saved before values kept their breaks have it that way.
+const visibleText = (s) => String(s).replace(/[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '');
+const visibleElement = (elements, name) => {
+  const found = findElement(elements, name);
+  if (!found.error) return found;
+  return findElement(elements.map((e) => ({ ...e, ref: visibleText(e.ref ?? ''), full: visibleText(e.full ?? ''), label: e.label == null ? e.label : visibleText(e.label) })), visibleText(name));
+};
+
 export function uiHolds(until, L, holds) {
   if (!until) return true;
   const plain = {};
@@ -1024,7 +1031,7 @@ export function uiHolds(until, L, holds) {
     // "$contains": "<text>": the screen shows it (a label or value, OCR's lines on the pixel layer). Case and
     // symbols count, so a typed field can be checked character for character.
     if (k === '$contains') {
-      const norm = (t) => String(t ?? '').replace(/\s+/g, ' ').trim();
+      const norm = (t) => visibleText(t ?? '').replace(/\s+/g, ' ').trim();
       const w = norm(want);
       const texts = (L.elements || []).flatMap((e) => [e.label, e.flat ?? e.value]).filter((t) => t != null).map(norm).filter(Boolean);
       if (!(texts.some((t) => t.includes(w)) || texts.join(' ').includes(w))) return false;
@@ -1032,15 +1039,36 @@ export function uiHolds(until, L, holds) {
     }
     if (!k.startsWith('@')) { plain[k] = want; continue; }
     const m = k.slice(1).match(/^(.*?)(?:\.(value|label|enabled|focused|selected|role|frame))?$/);
-    const f = findElement(L.elements || [], m[1]);
+    const f = visibleElement(L.elements || [], m[1]);
     const got = !m[2] ? !f.error : f.error ? undefined : m[2] === 'enabled' ? f.e.enabled !== false : m[2] === 'focused' || m[2] === 'selected' ? Boolean(f.e[m[2]]) : f.e[m[2]];
-    if (JSON.stringify(got) !== JSON.stringify(want) && !(m[2] === 'value' && f.e?.flat !== undefined && f.e.flat === want)) return false;
+    const comparable = (v) => typeof v === 'string' ? visibleText(v) : v;
+    if (JSON.stringify(comparable(got)) !== JSON.stringify(comparable(want)) && !(m[2] === 'value' && f.e?.flat !== undefined && comparable(f.e.flat) === comparable(want))) return false;
   }
   if (holds(plain, L.view)) return true;
   if (!(L.elements || []).some((e) => e.flat !== undefined)) return false;
   const elements = (L.view.state?.elements || []).map((e, i) => (L.elements[i]?.flat === undefined ? e : { ...e, value: L.elements[i].flat }));
   const oneLine = { ...L.view, state: { ...L.view.state, elements } };
   return Object.entries(plain).every(([k, want]) => holds({ [k]: want }, L.view) || holds({ [k]: want }, oneLine));
+}
+
+export function untilMessage(until, L, holds) {
+  const [key, want] = Object.entries(until).find(([k, v]) => !uiHolds({ [k]: v }, L, holds)) || [];
+  let observed;
+  if (key === '$contains') {
+    const texts = (L.elements || []).flatMap((e) => [e.label, e.value]).filter((v) => typeof v === 'string').slice(0, 8);
+    observed = `the screen showed ${texts.length ? JSON.stringify(texts) : 'no text'}`;
+  } else if (key?.startsWith('@')) {
+    const m = key.slice(1).match(/^(.*?)(?:\.(value|label|enabled|focused|selected|role|frame))?$/);
+    const f = visibleElement(L.elements || [], m[1]);
+    if (f.error) observed = f.error;
+    else if (!m[2]) observed = `${m[1]} is present`;
+    else if (f.e[m[2]] == null) observed = `${m[1]} has no ${m[2]}`;
+    else observed = `${key} was ${JSON.stringify(f.e[m[2]])}`;
+  } else {
+    const got = key?.split('.').reduce((o, k) => o == null ? undefined : o[k], L.view);
+    observed = `${key} was ${got === undefined ? 'absent' : JSON.stringify(got)}`;
+  }
+  return `until ${key} expected ${JSON.stringify(want)}; ${observed}. Earlier steps may have run. Fix: inspect the screen with hackamore ls and adjust the condition`;
 }
 
 // Many steps in one call: each { action, input, app?, until?, timeout_ms? }, or only { until } to wait. A step's
@@ -1074,8 +1102,9 @@ export async function batch(steps, opts = {}) {
       if (L.refusal) { code = 2; reply = L.refusal; break; }
       if (!ok(L)) {
         code = 1;
-        results.push({ n, until: s.until, ok: false, failed: 'until-not-met', ms: Date.now() - ts });
-        reply = { ok: false, failed: 'until-not-met', step: n, until: s.until };
+        const message = untilMessage(s.until, L, holds);
+        results.push({ n, until: s.until, ok: false, failed: 'until-not-met', message, ms: Date.now() - ts });
+        reply = { ok: false, failed: 'until-not-met', message, step: n, until: s.until };
         break;
       }
       if (!s.action) results.push({ n, until: s.until, ok: true, ms: Date.now() - ts });
@@ -1187,6 +1216,7 @@ export async function busHandler(a = {}, { me = null, ...ctx } = {}) {
   try {
     if (a.cmd === 'gate') return out(0, { ok: true, gate: await gateMachine(await engine()) });
     if (a.layer === 'pixels') {
+      if (a.app || a.input?.app || (Array.isArray(a.steps) && a.steps.some((s) => s?.app || s?.input?.app))) return out(2, pixelAppRefusal());
       const P = await import('./pixels.mjs');
       const E = await engine();
       const drv = await P.localDriver(E);
@@ -1207,6 +1237,10 @@ export async function busHandler(a = {}, { me = null, ...ctx } = {}) {
   } catch (e) {
     return out(1, { ok: false, failed: 'action-failed', message: e.message });
   }
+}
+
+function pixelAppRefusal() {
+  return { ok: false, refused: 'app-target-unsupported', message: 'the pixel layer cannot target a named app. Fix: use --layer ax without --kvm to target an app' };
 }
 
 // ---------- Reins' reply shape ----------
@@ -1359,6 +1393,9 @@ export async function cmdUiReins(sub, input, deps = {}) {
   }
   const once = async () => {
     let x = null;
+    if ((remotePixels || p.layer === 'pixels') && ((sub === 'ls' ? a1 : p.app) || inp?.v?.app || (Array.isArray(st?.v) && st.v.some((s) => s?.app || s?.input?.app)))) {
+      return { code: 2, reply: pixelAppRefusal() };
+    }
     if (sub === 'ls') {
       x = remotePixels ? await viaKvm(host, 'ls', p, transport, deps) : null;
       if (!x) x = await call(host, { cmd: 'ls', app: a1 || p.app, menus: p.menus, layer: p.layer === 'pixels' ? 'pixels' : 'ax' });

@@ -536,6 +536,16 @@ test('named apps: missing targets are refused before reading or acting on the fr
   const gone = await U.act('press_key', { key: 'return' }, { ...stale.opts, app: 'System Settings' });
   assert.equal(gone.reply.refused, 'app-not-running');
   assert.ok(!stale.E.calls.some(([op]) => op === 'key'));
+  const pixel = await U.busHandler({ cmd: 'do', layer: 'pixels', app: 'TextEdit', action: 'type_text', input: { text: 'wrong app' } }, w.opts);
+  assert.equal(pixel.exit, 2);
+  assert.match(JSON.parse(pixel.stdout).reply.message, /--layer ax/);
+  let called = false, output;
+  const code = await U.cmdUiReins('batch', { kvm: 'example', steps: '[{"app":"TextEdit","action":"press_key","input":{"key":"return"}}]' }, {
+    call: async () => { called = true; }, print: (o) => { output = o; },
+  });
+  assert.equal(code, 2);
+  assert.equal(called, false);
+  assert.match(output.error.problem, /pixel/i);
 });
 
 test('wire: enums travel as {$from} and are rebuilt; a diff carries only what changed and rebuilds the same screen', async () => {
@@ -816,6 +826,44 @@ test('batch until: @<element>.<field> names an element as `element` does, so it 
   assert.equal(U.uiHolds({ '@statictext[Edit field].value': '41' }, L, R.holds), false);
   assert.equal(U.uiHolds({ '@button[7]': true, '@button[8]': false }, L, R.holds), true, 'presence');
   assert.equal(U.uiHolds({ '@button[7].enabled': true }, L, R.holds), true);
+});
+
+test('batch until: visible Calculator text and unmet fields explain what was observed', async () => {
+  const tree = [{ p: 'w0', role: 'AXWindow', title: 'Calculator', frame: [0, 0, 300, 400], children: [
+    { p: 'w0.0', role: 'AXScrollArea', desc: 'Edit field', frame: [0, 0, 200, 80], children: [
+      { p: 'w0.0.0', role: 'AXStaticText', value: '\u200e42', frame: [0, 0, 100, 30] },
+    ] },
+  ] }];
+  const w = world({ trees: { [FINDER.pid]: tree } });
+  const L = await U.look(w.opts);
+  assert.equal(U.uiHolds({ $contains: '42' }, L, R.holds), true);
+  assert.equal(U.uiHolds({ '@statictext[42].label': '42' }, L, R.holds), true);
+  assert.equal(U.uiHolds({ $contains: '43' }, L, R.holds), false);
+  const r = await U.batch([{ until: { '@Edit field.value': '42' }, timeout_ms: 0 }], w.opts);
+  assert.equal(r.reply.failed, 'until-not-met');
+  assert.match(r.reply.message, /Edit field.*no value/i);
+  const error = U.wireReply(r.reply, 'batch').error;
+  assert.match(error.problem, /no value/i);
+  assert.match(error.fix, /hackamore ls/);
+  assert.match(U.wireReply(r.reply, 'batch').steps[0].error.problem, /no value/i);
+});
+
+test('README Calculator batch runs against both reported display shapes', async () => {
+  const readme = fs.readFileSync(path.join(SRC, '..', 'README.md'), 'utf8');
+  const example = readme.match(/hackamore batch '(\[[\s\S]*?\])' --app Calculator/);
+  assert.ok(example, 'the documented batch names Calculator');
+  const steps = JSON.parse(example[1]);
+  const calc = { pid: 505, name: 'Calculator', bundle: 'com.apple.calculator', active: true };
+  for (const display of [
+    { role: 'AXStaticText', desc: 'Edit field', value: '42', p: 'w0.0', frame: [0, 0, 100, 30] },
+    { role: 'AXScrollArea', desc: 'Edit field', p: 'w0.0', frame: [0, 0, 200, 80], children: [{ role: 'AXStaticText', value: '\u200e42', p: 'w0.0.0', frame: [0, 0, 100, 30] }] },
+  ]) {
+    const buttons = ['7', 'Multiply', '6', 'Equals'].map((title, i) => ({ p: `w0.${i + 1}`, role: 'AXButton', title, actions: ['AXPress'], frame: [0, 100 + i * 30, 50, 20] }));
+    const w = world({ apps: [calc], front: calc, trees: { [calc.pid]: [{ role: 'AXWindow', p: 'w0', title: 'Calculator', frame: [0, 0, 300, 400], children: [display, ...buttons] }] } });
+    const result = await U.batch(steps, { ...w.opts, app: 'Calculator' });
+    assert.equal(result.code, 0, JSON.stringify(result.reply));
+    assert.equal(w.E.calls.filter(([op]) => op === 'perform').length, 4);
+  }
 });
 
 test('do: an element that moved between the read and the act (no-element) is read again and acted on once more', async () => {
