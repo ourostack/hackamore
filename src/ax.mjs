@@ -257,6 +257,9 @@ export function textsOf(nodes, out = []) {
   }
   return out;
 }
+// A node's text as the app has it, breaks and end spaces included. The engine sends title, desc, value, help and
+// placeholder trimmed and cut, and adds `whole` where that isn't the text exactly; `…` stands for what is past 300.
+export const rawText = (n, k) => { const w = n.whole?.[k]; return w ? w.text + (w.hash ? '…' : '') : n[k] ?? null; };
 const seg = (role, label) => (label ? `${role}[${label.replace(/[[\]]/g, '')}]` : role);
 const intersects = (a, b) => !a || !b || (a[0] < b[0] + b[2] && a[0] + a[2] > b[0] && a[1] < b[1] + b[3] && a[1] + a[3] > b[1]);
 const center = (f) => [f[0] + f[2] / 2, f[1] + f[3] / 2];

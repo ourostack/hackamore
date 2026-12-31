@@ -10,18 +10,23 @@
 // windows need no permission.
 import AppKit
 import ApplicationServices
+import CryptoKit
 import Foundation
 import Vision
 
 setvbuf(stdout, nil, _IOLBF, 0)
 
+// A reply is one line. Node's readline ends a line at U+2028 and U+2029 too, and a text can hold them (a soft line break).
+func oneLine(_ s: String) -> String {
+  s.replacingOccurrences(of: "\n", with: "\\n").replacingOccurrences(of: "\u{2028}", with: "\\u2028").replacingOccurrences(of: "\u{2029}", with: "\\u2029")
+}
+
 func reply(_ o: [String: Any]) {
-  guard let d = try? JSONSerialization.data(withJSONObject: o, options: []), var s = String(data: d, encoding: .utf8) else {
+  guard let d = try? JSONSerialization.data(withJSONObject: o, options: []), let s = String(data: d, encoding: .utf8) else {
     print("{\"ok\":false,\"error\":\"unencodable reply\"}")
     return
   }
-  s = s.replacingOccurrences(of: "\n", with: "\\n")
-  print(s)
+  print(oneLine(s))
 }
 
 // ---------- reading ----------
@@ -51,17 +56,33 @@ func copyMany(_ el: AXUIElement) -> [String: Any] {
   return out
 }
 
+func rawText(_ v: Any?) -> String? {
+  if let x = v as? String { return x }
+  if let x = v as? NSAttributedString { return x.string }
+  if let x = v as? NSNumber { return CFGetTypeID(x) == CFBooleanGetTypeID() ? (x.boolValue ? "true" : "false") : x.stringValue }
+  if let x = v as? URL { return x.absoluteString }
+  return nil
+}
+
 func str(_ v: Any?, max: Int = 200) -> String? {
-  guard let v = v else { return nil }
-  var s: String?
-  if let x = v as? String { s = x }
-  else if let x = v as? NSAttributedString { s = x.string }
-  else if let x = v as? NSNumber { s = CFGetTypeID(x) == CFBooleanGetTypeID() ? (x.boolValue ? "true" : "false") : x.stringValue }
-  else if let x = v as? URL { s = x.absoluteString }
-  guard var t = s else { return nil }
+  guard var t = rawText(v) else { return nil }
   t = t.trimmingCharacters(in: .whitespacesAndNewlines)
   if t.isEmpty { return nil }
   return t.count > max ? String(t.prefix(max)) + "…" : t
+}
+
+// Puts a text on a node trimmed and cut, as str does. When that isn't the text exactly, `whole` says what it is: its first
+// 300 characters as they are, its length, and past 300 a hash, so a caller can tell a change it isn't shown.
+func putText(_ n: inout [String: Any], _ key: String, _ v: Any?, max: Int = 200, whole: Bool = true) {
+  let t = str(v, max: max)
+  if let t = t { n[key] = t }
+  guard whole, let s = rawText(v), s != (t ?? "") else { return }
+  let end = s.index(s.startIndex, offsetBy: 300, limitedBy: s.endIndex) ?? s.endIndex
+  var w: [String: Any] = ["text": String(s[..<end]), "chars": s.utf16.count]
+  if end < s.endIndex { w["hash"] = SHA256.hash(data: Data(s.utf8)).prefix(6).map { String(format: "%02x", $0) }.joined() }
+  var all = n["whole"] as? [String: Any] ?? [:]
+  all[key] = w
+  n["whole"] = all
 }
 
 func bool(_ v: Any?) -> Bool? { (v as? NSNumber).map { $0.boolValue } }
@@ -92,13 +113,14 @@ func node(_ el: AXUIElement, path: String, depth: Int, maxDepth: Int, maxChildre
   var n: [String: Any] = ["p": path]
   if let r = a["AXRole"] as? String { n["role"] = r }
   if let r = a["AXSubrole"] as? String { n["subrole"] = r }
-  if let t = str(a["AXTitle"]) { n["title"] = t }
-  if let t = str(a["AXDescription"]) { n["desc"] = t }
-  if let t = str(a["AXHelp"], max: 120) { n["help"] = t }
-  if let t = str(a["AXPlaceholderValue"], max: 80) { n["placeholder"] = t }
+  putText(&n, "title", a["AXTitle"])
+  putText(&n, "desc", a["AXDescription"])
+  putText(&n, "help", a["AXHelp"], max: 120)
+  putText(&n, "placeholder", a["AXPlaceholderValue"], max: 80)
   if let t = str(a["AXIdentifier"], max: 80) { n["ident"] = t }
   let role = n["role"] as? String ?? ""
-  if role != "AXSecureTextField", let v = str(a["AXValue"], max: 300) { n["value"] = v }
+  // AppKit's own password fields are text fields with a secure subrole: nothing more is said about what they hold.
+  if role != "AXSecureTextField" { putText(&n, "value", a["AXValue"], max: 300, whole: n["subrole"] as? String != "AXSecureTextField") }
   if role == "AXSecureTextField" { n["secure"] = true }
   if let e = bool(a["AXEnabled"]) { n["enabled"] = e }
   if let f = bool(a["AXFocused"]), f { n["focused"] = true }
@@ -141,6 +163,8 @@ func node(_ el: AXUIElement, path: String, depth: Int, maxDepth: Int, maxChildre
     if kids.count > maxChildren { n["more"] = kids.count - maxChildren; budget.truncated = true }
     if !prefix.isEmpty && total > kids.count { n["rows"] = total; n["visible_rows"] = kids.count }
     if !out.isEmpty { n["children"] = out }
+  } else if maxDepth > 1, let k = a["AXChildren"] as? [AXUIElement], !k.isEmpty {
+    budget.truncated = true
   }
   return n
 }
@@ -484,7 +508,7 @@ func handle(_ r: [String: Any]) -> [String: Any] {
     }
     var focusedPath: String? = nil
     if let f = child(app, "AXFocusedUIElement"), let fr = try? role(f) { focusedPath = fr }
-    var o: [String: Any] = ["ok": true, "pid": Int(pid), "windows": ws, "truncated": budget.truncated, "ms": Int(Date().timeIntervalSince(t0) * 1000)]
+    var o: [String: Any] = ["ok": true, "pid": Int(pid), "windows": ws, "whole_text": true, "truncated": budget.truncated, "ms": Int(Date().timeIntervalSince(t0) * 1000)]
     if let f = focusedPath { o["focused_role"] = f }
     if r["menus"] as? Bool == true { o["menus"] = menus(pid: pid, depth: r["menuDepth"] as? Int ?? 1) }
     return o
@@ -496,8 +520,8 @@ func handle(_ r: [String: Any]) -> [String: Any] {
     for (i, item) in children(bar).enumerated() {
       let a = copyMany(item)
       var x: [String: Any] = ["p": "x\(i)"]
-      if let t = str(a["AXTitle"]) { x["title"] = t }
-      if let d = str(a["AXDescription"]) { x["desc"] = d }
+      putText(&x, "title", a["AXTitle"])
+      putText(&x, "desc", a["AXDescription"])
       if let p = a["AXPosition"] as? CGPoint, let z = a["AXSize"] as? CGSize { x["frame"] = [Int(p.x.rounded()), Int(p.y.rounded()), Int(z.width.rounded()), Int(z.height.rounded())] }
       out.append(x)
     }
@@ -597,7 +621,7 @@ func respond(_ line: String) -> String {
   guard let out = try? JSONSerialization.data(withJSONObject: o, options: []), let s = String(data: out, encoding: .utf8) else {
     return "{\"ok\":false,\"error\":\"unencodable reply\"}"
   }
-  return s.replacingOccurrences(of: "\n", with: "\\n")
+  return oneLine(s)
 }
 
 // One client's connection, from accept to close. A session can hold one open for days, so each read and each reply
