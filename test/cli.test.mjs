@@ -286,6 +286,7 @@ test('an engine that never answers, answers late, has no grant or meets a hung a
     silent: '#!/usr/bin/env node\nprocess.stdin.resume();\n',
     late,
     ungranted: KEYPAD_ENGINE.replace('{ ax: true }', '{ ax: false }'),
+    prompt: KEYPAD_ENGINE,
     hung: KEYPAD_ENGINE.replace('  const r = q.op', "  if (q.op === 'tree') return;\n  const r = q.op"),
   };
   const run = (kind, ...args) => new Promise((done) => {
@@ -298,9 +299,9 @@ test('an engine that never answers, answers late, has no grant or meets a hung a
     c.on('close', (code) => done({ code, out, err, s: (Date.now() - t0) / 1000, what: `${kind} ${args[0]}: exit ${code} after ${(Date.now() - t0) / 1000} s: ${out.slice(0, 600)}${err}` }));
   });
   const click = ['do', 'click', '{"element":"button[Key 7]"}'];
-  const [ls, act, steps, doctor, slow, noLs, noDo, hung] = await Promise.all([
+  const [ls, act, steps, doctor, slow, noLs, noDo, hung, prompt] = await Promise.all([
     run('silent', 'ls'), run('silent', ...click), run('silent', 'batch', '[{"until":{"$contains":"7"}}]'), run('silent', 'doctor', '--json'),
-    run('late', 'ls'), run('ungranted', 'ls'), run('ungranted', ...click), run('hung', 'ls'),
+    run('late', 'ls'), run('ungranted', 'ls'), run('ungranted', ...click), run('hung', 'ls'), run('prompt', 'ls'),
   ]);
   for (const r of [ls, act, steps, doctor]) {
     assert.equal(r.code, 1, r.what);
@@ -315,7 +316,8 @@ test('an engine that never answers, answers late, has no grant or meets a hung a
   assert.equal(JSON.parse(noLs.out).state.layer, 'none', noLs.what);
   assert.equal(noDo.code, 2, noDo.what);
   assert.match(noDo.out, /permission-missing/, noDo.what);
-  assert.ok(hung.s < 12, hung.what);
+  // against a read that isn't hung, started at the same moment: a busy Mac slows both, and only a second wait passes 10 s
+  assert.ok(hung.s - prompt.s < 10, `${hung.what}\n${prompt.what}`);
   assert.match(hung.out, /tree: engine-timeout/, hung.what);
 });
 
