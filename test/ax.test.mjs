@@ -709,9 +709,10 @@ test('--diff: texts the screen leaves out count, and what no read can tell is sa
 });
 
 test('--diff: a date, a selection and a value nobody could read', async () => {
-  const picker = (value, more = {}) => noteWindow('milk', { more: [{ p: 'w0.1', role: 'AXDateTimeArea', desc: 'Due', value, frame: [0, 0, 90, 20], ...more }] });
+  const picker = (value, more = {}) => noteWindow('milk', { more: [{ p: 'w0.1', role: 'AXDateTimeArea', desc: 'Due', ...(value ? { other: { AXValue: value } } : {}), frame: [0, 0, 90, 20], ...more }] });
   const [a, b, blind] = await screens(picker('2027-03-04T09:00:00Z'), picker('2027-03-05T09:00:00Z'), picker(undefined, { unread: ['AXValue'] }));
-  assert.deepEqual(U.screenChanges(a, b).diff.put.map((e) => [e.ref, e.value]), [['datetimearea[Due]', '2027-03-05T09:00:00Z']]);
+  assert.deepEqual(U.screenChanges(a, b).diff.state.dates.map((e) => [e.label, e.value]), [['Due', '2027-03-05T09:00:00Z']]);
+  assert.match(D.replyText(U.screenChanges(a, b)), /date\[Due\] .*2027-03-05/);
   assert.deepEqual(Object.keys(U.screenChanges(a, a).diff).sort(), ['rev', 'same', 'since']);
   const { diff } = U.screenChanges(blind, blind);
   assert.equal(diff.same, undefined);
@@ -733,6 +734,102 @@ test('--diff: a date, a selection and a value nobody could read', async () => {
   w.E.req = async (op, q) => { const x = await req(op, q); if (op === 'tree') delete x.all_values; return x; };
   const old = U.pack((await U.look({ ...w.opts })).view);
   assert.match(U.screenChanges(old, old).diff.unsure, /dates and selected text .*hackamore agent install/);
+});
+
+// Things the screen has no element for: a named group, a table cell and a picture with no action.
+test('--diff: what is selected, turned off or moved counts on things the screen does not list', async () => {
+  for (const role of ['AXGroup', 'AXCell', 'AXImage']) {
+    const page = (one = {}, two = {}) => noteWindow('x', { more: [
+      { p: 'w0.1', role: 'AXButton', title: 'OK', frame: [0, 0, 40, 20], actions: ['AXPress'] },
+      { p: 'w0.2', role, desc: 'Photo 0', frame: [50, 0, 40, 20], enabled: true, ...one },
+      { p: 'w0.3', role, desc: 'Photo 1', frame: [100, 0, 40, 20], enabled: true, ...two }] });
+    const [was, still, picked, off, moved] = await screens(page({ selected: true }), page({ selected: true }), page({}, { selected: true }), page({ selected: true, enabled: false }), page({ selected: true, frame: [50, 5, 40, 20] }));
+    assert.ok(!was.state.elements.some((e) => /Photo/.test(e.ref)), `${role} is not listed`);
+    assert.deepEqual(Object.keys(U.screenChanges(was, still).diff).sort(), ['rev', 'same', 'since'], role);
+    for (const [why, now] of Object.entries({ picked, off, moved })) {
+      const { diff } = U.screenChanges(was, now);
+      assert.equal(diff.same, undefined, `${role} ${why}`);
+      assert.match(diff.unshown, /selected, turned off/, `${role} ${why}`);
+      assert.doesNotMatch(D.replyText({ diff }), /the same/);
+    }
+  }
+});
+
+test('--diff: other changes nothing on the screen shows are never "same"', async () => {
+  const group = (more) => noteWindow('x', { more: [{ p: 'w0.1', role: 'AXGroup', desc: 'Box', frame: [0, 0, 90, 20], ...more }] });
+  const inside = (value) => ({ frame: [0, 0, 90, 0], children: [{ p: 'w0.1.0', role: 'AXStaticText', value, frame: [0, 0, 40, 20] }] });
+  const go = (help) => noteWindow('x', { more: [{ p: 'w0.1', role: 'AXButton', title: 'Go', ...(help ? { help } : {}), frame: [0, 0, 40, 20], actions: ['AXPress'] }] });
+  for (const [why, was, now] of [
+    ['a text in something of no height', group(inside('1')), group(inside('2'))],
+    ['the keyboard focus, when only the app says where it is', group({}), group({ app_focus: true })],
+    ['a value that is no text', group({ other: { AXValue: '1' } }), group({ other: { AXValue: '2' } })],
+    ['a tooltip with the words of the label going away', go('Go'), go()],
+  ]) {
+    const [a, b] = await screens(was, now);
+    assert.equal(U.screenChanges(a, b).diff.same, undefined, why);
+    assert.equal(U.screenChanges(a, a).diff.same, true, `${why}: untouched`);
+  }
+  const many = Array.from({ length: 160 }, (_, k) => ({ p: `w0.${k + 1}`, role: 'AXButton', title: `B${k}`, frame: [0, 0, 40, 20], actions: ['AXPress'] }));
+  const [far] = await screens(noteWindow('x', { more: [...many, { p: 'w0.200', role: 'AXSecureTextField', desc: 'Password', secure: true, frame: [0, 0, 40, 20] }] }));
+  assert.ok(U.screenChanges(far, far).diff.unsure, 'a password field past the last element listed');
+});
+
+test('--diff: what an app failed to give is said, and what it always holds back is named beside "same"', async () => {
+  const w = world();
+  const req = w.E.req;
+  const read = async (tree, answers = {}) => {
+    w.E.state.trees[FINDER.pid] = tree;
+    w.E.req = async (op, q) => answers[op] || req(op, q);
+    return U.pack((await U.look({ ...w.opts, cache: Object.assign(U.newCache(), { secrets: [] }) })).view);
+  };
+  for (const [role, attr] of [['AXDisclosureTriangle', 'AXValue'], ['AXButton', 'AXTitle'], ['AXGroup', 'AXSelected'], ['AXGroup', 'AXChildren'], ['AXCell', 'AXEnabled']]) {
+    const a = await read(noteWindow('x', { more: [{ p: 'w0.1', role, frame: [0, 0, 40, 20], unread: [attr] }] }));
+    const { diff } = U.screenChanges(a, a);
+    assert.equal(diff.same, undefined, `${role} ${attr}`);
+    assert.match(diff.unsure, new RegExp(role.slice(2).toLowerCase()));
+  }
+  const quiet = await read(noteWindow('x', { more: [{ p: 'w0.1', role: 'AXImage', frame: [0, 0, 40, 20], not_given: ['AXDescription'] }] }));
+  const { diff } = U.screenChanges(quiet, quiet);
+  assert.deepEqual([diff.same, diff.not_given, diff.unsure], [true, ['description of image'], undefined]);
+  assert.match(D.replyText({ diff }), /the screen is the same \(the app doesn't give: description of image\)/);
+  for (const [op, reply] of [['windows', { ok: false, error: 'engine-timeout' }], ['windows', { ok: true, windows: [], unread: true }], ['front', { ok: false, error: 'engine-timeout' }]]) {
+    const a = await read(noteWindow('x'), { [op]: reply });
+    assert.equal(U.screenChanges(a, a).diff.same, undefined, `${op} gave no answer`);
+  }
+});
+
+// The refs and numbers below are the ones hackamore gave before date fields were read (main at 3d3de86).
+test('date fields: saved steps and numbered checks still reach the same controls', async () => {
+  const date = (k, label, value) => ({ p: `w0.${k}`, role: 'AXDateTimeArea', ...(label ? { desc: label } : {}), other: { AXValue: value }, frame: [0, 30 * k, 200, 24], children: [
+    { p: `w0.${k}.0`, role: 'AXIncrementor', value: `${k}`, frame: [180, 30 * k, 20, 24], actions: ['AXIncrement', 'AXDecrement'] }] });
+  const after = [{ p: 'w0.8', role: 'AXCheckBox', title: 'All day', value: 1, frame: [0, 200, 90, 20], actions: ['AXPress'] }, { p: 'w0.9', role: 'AXTextField', desc: 'Place', value: 'Oslo', frame: [0, 230, 90, 20], settable: true }];
+  for (const labels of [['Start'], [null], ['Start', 'End'], [null, null]]) {
+    const dates = (day) => labels.map((l, k) => date(k, l, `2027-03-0${k + day}T09:00:00Z`));
+    const read = async (day) => { const w = world(); w.E.state.trees[FINDER.pid] = [{ p: 'w0', role: 'AXWindow', title: 'Event', frame: [0, 0, 400, 400], children: [...dates(day), ...after] }]; return U.look({ ...w.opts }); };
+    const L = await read(4);
+    const two = labels.length === 2;
+    assert.deepEqual(L.view.state.elements.map((e) => e.ref), ['incrementor', ...(two ? ['incrementor#2'] : []), 'checkbox[All day]', 'textfield[Place]'], String(labels));
+    assert.equal(U.findElement(L.elements, 'incrementor').e.at.p, 'w0.0.0');
+    if (two) assert.equal(U.findElement(L.elements, 'incrementor#2').e.at.p, 'w0.1.0');
+    assert.equal(U.uiHolds({ [`state.elements.${two ? 3 : 2}.value`]: 'Oslo' }, L, R.holds), true);
+    assert.deepEqual(L.view.state.dates.map((d) => d.label), labels);
+    const { diff } = U.screenChanges(U.pack(L.view), U.pack((await read(5)).view));
+    assert.equal(diff.same, undefined);
+    assert.deepEqual(diff.state.dates.map((d) => d.value.slice(0, 10)), labels.map((_, k) => `2027-03-0${k + 5}`));
+  }
+});
+
+test('batch: when the engine stops answering, the steps that ran are told', async () => {
+  const w = world();
+  w.E.state.trees[FINDER.pid] = noteWindow('x', { more: [{ p: 'w0.1', role: 'AXButton', title: 'Go', frame: [0, 0, 40, 20], actions: ['AXPress'] }] });
+  const req = w.E.req;
+  let dead = false;
+  w.E.req = async (op, q) => { if (op === 'perform') { dead = true; w.opts.cache.trust = null; } return dead && op === 'trust' ? { ok: false, error: 'engine-silent' } : req(op, q); };
+  const r = await U.batch([{ until: { $contains: 'Go' } }, { action: 'click', input: { element: 'button[Go]' } }, { action: 'click', input: { element: 'button[Go]' } }], { ...w.opts });
+  assert.equal(r.code, 1);
+  assert.deepEqual(r.reply.steps.map((s) => s.ok), [true, false]);
+  assert.match(r.reply.message, /click may have run, but then the Mac engine didn't answer/);
+  assert.doesNotMatch(JSON.stringify(r.reply), /Accessibility|permission/i);
 });
 
 test('--diff: menu items that could not be read are not called gone', async () => {

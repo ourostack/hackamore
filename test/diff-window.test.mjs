@@ -56,7 +56,7 @@ test('--diff in a real window: dates, selected text, tabs and a value of no know
   same(await click('Nothing'), 'a press that changes nothing');
 
   const day = await click('Next day');
-  assert.deepEqual(day.put.map((e) => [e.ref, e.value.slice(0, 10)]), [['datetimearea[Due]', '2027-03-05']]);
+  assert.deepEqual(day.state?.dates?.map((e) => [e.label, e.value.slice(0, 10)]), [['Due', '2027-03-05']], JSON.stringify(day));
   same(await ls(), 'after the date');
 
   await press('press_key', { key: 'right' });
@@ -69,6 +69,25 @@ test('--diff in a real window: dates, selected text, tabs and a value of no know
   const tab = await click('Second tab');
   assert.ok(tab.put.some((e) => /Two/.test(e.ref) && e.selected), JSON.stringify(tab));
   same(await ls(), 'after the tab');
+
+  // the tiles aren't listed, so the reply can't name them, but it can't say "same" either
+  for (const name of ['Pick tile', 'Disable tile', 'Move tile']) {
+    const d = await click(name);
+    assert.equal(d.same, undefined, `${name}: ${JSON.stringify(d)}`);
+    assert.match(d.unshown, /selected, turned off/, name);
+    same(await ls(), `after ${name}`);
+  }
+
+  // each of these answers a plain failure for one thing, before and after that thing changes
+  for (const name of ['disclosuretriangle', 'button', 'group[Picked]', 'group[Children]']) {
+    await click('Next broken');
+    const d = await click('Change broken');
+    assert.equal(d.same, undefined, `${name}: ${JSON.stringify(d)}`);
+    assert.ok(d.unsure?.includes(name), `${name}: ${JSON.stringify(d)}`);
+  }
+  await click('Next broken');
+  await ls();
+  same(await ls(), 'without the broken ones');
 
   await click('Show odd');
   const odd = await click('Change odd');

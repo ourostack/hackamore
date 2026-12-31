@@ -87,12 +87,14 @@ export function treeText(view, { p = paint({ color: false }) } = {}) {
     const marks = [e.value != null && e.value !== '' ? `= ${JSON.stringify(e.value)}` : '', e.focused ? 'focused' : '', e.selected ? 'selected' : '', e.enabled === false ? 'disabled' : ''].filter(Boolean).join('  ');
     out.push(`${'  '.repeat(depth(k) + 1)}${p.dim(`#${e.i}`)} ${e.enabled === false ? p.dim(lastSeg(e.ref)) : lastSeg(e.ref)}${marks ? `  ${p.cyan(marks)}` : ''}`);
   });
+  for (const d of s.dates || []) out.push(dateText(d, p));
   if (!els.length) out.push(`  ${p.dim(s.note || 'nothing on this screen to act on')}`);
   const acts = (view.actions || []).map((a) => a.name);
   if (acts.length) out.push(p.dim(`  actions: ${acts.join(', ')}`));
   return out.join('\n');
 }
 
+const dateText = (d, p) => `  date${d.label ? `[${d.label}]` : ''}  ${p.cyan(`= ${JSON.stringify(d.value)}`)}${d.selected ? `  ${p.cyan('selected')}` : ''}${d.enabled === false ? `  ${p.cyan('disabled')}` : ''}`;
 const selectionText = (s, p) => (!s ? '' : `  ${p.dim(s.start === undefined ? `(${s.chars} characters selected)` : s.start === s.end ? `(caret at ${s.start})` : `(selected ${s.start} to ${s.end}${s.parts ? `, in ${s.parts} parts` : ''})`)}`);
 const shownValue = (e, p) => `${e.value != null ? `  ${p.cyan(`= ${JSON.stringify(e.value)}`)}` : ''}${e.whole_text ? `  ${p.dim(`(${e.whole_text.chars != null ? `${e.whole_text.chars} characters, ` : ''}not shown exactly)`)}` : ''}${selectionText(e.selection, p)}`;
 const gone = (ref, p) => `  ${p.dim(`gone: ${lastSeg(ref)}`)}`;
@@ -103,6 +105,8 @@ function changesText(prev, next, p) {
   const was = prev.state?.elements || [], now = next.state?.elements || [];
   const before = new Set(was.map(key)), refs = new Set(now.map((e) => e.ref));
   const out = now.filter((e) => !before.has(key(e))).map((e) => `  ${p.dim(`#${e.i}`)} ${lastSeg(e.ref)}${shownValue(e, p)}`);
+  const old = (prev.state?.dates || []).map((d) => dateText(d, p));
+  out.push(...(next.state?.dates || []).map((d) => dateText(d, p)).filter((l) => !old.includes(l)));
   out.push(...was.filter((e) => !refs.has(e.ref)).map((e) => gone(e.ref, p)));
   return out.length ? out.join('\n') : p.dim('  nothing shown here changed');
 }
@@ -112,16 +116,17 @@ function diffText(d, p) {
   const out = [];
   if (d.focus) out.push(`  ${p.bold(d.focus)}`);
   for (const e of d.put || []) out.push(`  ${lastSeg(e.ref)}${shownValue(e, p)}${e.focused ? `  ${p.cyan('focused')}` : ''}${e.selected ? `  ${p.cyan('selected')}` : ''}${e.enabled === false ? `  ${p.cyan('disabled')}` : ''}`);
+  for (const x of d.state?.dates || []) out.push(dateText(x, p));
   for (const ref of d.del || []) out.push(gone(ref, p));
   for (const m of d.menus?.added || []) out.push(`  menu: ${m}`);
   for (const m of d.menus?.gone || []) out.push(`  ${p.dim(`gone from the menus: ${m}`)}`);
   if (d.menus?.reordered) out.push(p.dim('  the menus are in another order'));
   for (const a of d.state?.alerts || []) out.push(`  alert: ${a.text || a.title || a.owner}`);
-  const also = [...(d.path && !d.focus ? ['path'] : []), ...Object.keys(d.state || {}).filter((k) => k !== 'alerts' || !d.state.alerts.length), ...(d.state_del || []), ...Object.keys(d.context || {}), ...(d.order && !d.put && !d.del ? ['the order of the elements'] : []), ...(d.actions_put || d.actions_order ? ['what can be done here'] : [])];
+  const also = [...(d.path && !d.focus ? ['path'] : []), ...Object.keys(d.state || {}).filter((k) => k !== 'dates' && (k !== 'alerts' || !d.state.alerts.length)), ...(d.state_del || []), ...Object.keys(d.context || {}), ...(d.order && !d.put && !d.del ? ['the order of the elements'] : []), ...(d.actions_put || d.actions_order ? ['what can be done here'] : [])];
   if (also.length) out.push(p.dim(`  also changed: ${[...new Set(also)].join(', ')}`));
   if (d.unshown) out.push(p.dim(`  ${d.unshown}`));
   const menus = d.left_out?.includes('menus') ? ' (menus not compared)' : '';
-  if (d.same) out.push(p.dim(`  ${d.compared || 'the screen'} is the same${menus}`));
+  if (d.same) out.push(p.dim(`  ${d.compared || 'the screen'} is the same${menus}${d.not_given ? ` (the app doesn't give: ${d.not_given.join(', ')})` : ''}`));
   else if (!out.length) out.push(p.dim(`  no change seen${menus}`));
   if (d.unsure) out.push(p.dim(`  can't tell whether more changed: ${d.unsure}`));
   return out.join('\n');

@@ -279,6 +279,46 @@ test('--diff: compares with the screen an earlier command read, though every com
   }
 });
 
+test('an engine that never answers, answers late, has no grant or meets a hung app: each says what it is, in good time', async () => {
+  const late = KEYPAD_ENGINE.replace("  process.stdout.write(JSON.stringify({ id: q.id, ok: true, ...r }) + '\\n');", "  setTimeout(() => process.stdout.write(JSON.stringify({ id: q.id, ok: true, ...r }) + '\\n'), Math.max(0, 10000 - process.uptime() * 1000));");
+  assert.notEqual(late, KEYPAD_ENGINE);
+  const engines = {
+    silent: '#!/usr/bin/env node\nprocess.stdin.resume();\n',
+    late,
+    ungranted: KEYPAD_ENGINE.replace('{ ax: true }', '{ ax: false }'),
+    hung: KEYPAD_ENGINE.replace('  const r = q.op', "  if (q.op === 'tree') return;\n  const r = q.op"),
+  };
+  const run = (kind, ...args) => new Promise((done) => {
+    const home = tmp(), engine = path.join(home, 'engine.cjs'), t0 = Date.now();
+    fs.writeFileSync(path.join(home, A.XRAY_MARKER), 'ok');
+    fs.writeFileSync(engine, engines[kind], { mode: 0o755 });
+    const c = spawn(process.execPath, [path.join(ROOT, 'bin/hackamore.mjs'), ...args], { env: { ...process.env, HOME: home, HACKAMORE_CACHE: path.join(home, 'cache'), HACKAMORE_GATE_STATE: path.join(home, 'gate.json'), HACKAMORE_ENGINE_STUB: engine } });
+    let out = '', err = '';
+    c.stdout.on('data', (d) => { out += d; }); c.stderr.on('data', (d) => { err += d; });
+    c.on('close', (code) => done({ code, out, err, s: (Date.now() - t0) / 1000, what: `${kind} ${args[0]}: exit ${code} after ${(Date.now() - t0) / 1000} s: ${out.slice(0, 600)}${err}` }));
+  });
+  const click = ['do', 'click', '{"element":"button[Key 7]"}'];
+  const [ls, act, steps, doctor, slow, noLs, noDo, hung] = await Promise.all([
+    run('silent', 'ls'), run('silent', ...click), run('silent', 'batch', '[{"until":{"$contains":"7"}}]'), run('silent', 'doctor', '--json'),
+    run('late', 'ls'), run('ungranted', 'ls'), run('ungranted', ...click), run('hung', 'ls'),
+  ]);
+  for (const r of [ls, act, steps, doctor]) {
+    assert.equal(r.code, 1, r.what);
+    assert.ok(r.s < 25, r.what);
+    assert.match(r.out, /the Mac engine didn't answer within 15 s/, r.what);
+    assert.match(r.out, /run it again once this Mac is less busy/, r.what);
+    assert.doesNotMatch(r.out + r.err, /permission|agent grant|System Settings|has no Accessibility/i, r.what);
+    assert.match(r.err, /waiting for the Mac engine to start/, r.what);
+  }
+  assert.equal(slow.code, 0, slow.what);
+  assert.equal(JSON.parse(slow.out).state.elements.length, 41, slow.what);
+  assert.equal(JSON.parse(noLs.out).state.layer, 'none', noLs.what);
+  assert.equal(noDo.code, 2, noDo.what);
+  assert.match(noDo.out, /permission-missing/, noDo.what);
+  assert.ok(hung.s < 12, hung.what);
+  assert.match(hung.out, /tree: engine-timeout/, hung.what);
+});
+
 test('cmdUiReins: named reads never fall back to untargeted remote pixels', async () => {
   let pixelCalled = false, output;
   const code = await A.cmdUiReins('ls', { app: 'Calculator' }, {

@@ -329,7 +329,7 @@ function screencapture(file) {
 
 // A Mac's own screen, from the agent: needs Screen Recording (screenshot) and Accessibility (input).
 export async function localDriver(E, { cache = U.CACHE } = {}) {
-  const t = await E.req('trust');
+  const t = await U.trustOf(E);
   if (!t.ok || !t.screen_capture || !t.ax) return null;
   const scale = t.screens?.[0]?.scale || 1;
   const pt = (v) => v / scale;

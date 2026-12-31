@@ -81,35 +81,70 @@ function compileSwift(src, out) {
 }
 
 // A new engine's first answer also waits for the process to start, which a busy Mac can hold up for many seconds. Later
-// ones are timed by the request alone. 30 s is a guess at the worst case, not a measurement.
-const FIRST_ANSWER_MS = 30000;
+// ones are timed by the request alone. 15 s is a guess: longer than a slow start has been seen to take, short enough to
+// wait for. An engine that stays silent that long fails every request for the next 10 s, so a command waits once.
+const FIRST_ANSWER_MS = 15000;
+const SILENT_FOR_MS = 10000;
+const START_NOTE_MS = 3000;
 export class Engine {
-  constructor(bin, { spawnFn = spawn } = {}) { this.bin = bin; this.spawnFn = spawnFn; this.p = null; this.n = 0; this.wait = new Map(); }
+  constructor(bin, { spawnFn = spawn, say = console.error } = {}) { this.bin = bin; this.spawnFn = spawnFn; this.say = say; this.p = null; this.n = 0; this.wait = new Map(); this.silentAt = 0; }
   start() {
     const p = this.spawnFn(this.bin, [], { stdio: ['pipe', 'pipe', 'ignore'] });
     this.p = p;
     this.answered = false;
+    const gone = (message) => { if (this.p !== p) return; this.p = null; clearTimeout(this.note); for (const w of this.wait.values()) { clearTimeout(w.t); w.resolve({ ok: false, error: 'engine-exited', message }); } this.wait.clear(); };
     readline.createInterface({ input: p.stdout }).on('line', (l) => {
       let j; try { j = JSON.parse(l); } catch { return; }
-      this.answered = true;
+      if (this.p !== p) return;
       const w = this.wait.get(j.id);
-      if (w) { this.wait.delete(j.id); clearTimeout(w.t); w.resolve(j); }
+      if (w) { this.wait.delete(j.id); clearTimeout(w.t); }
+      if (!this.answered) { // it is up: whatever else waits is timed from here
+        this.answered = true; this.silentAt = 0; clearTimeout(this.note);
+        for (const [id, x] of this.wait) { clearTimeout(x.t); this.arm(id, x, x.timeoutMs); }
+      }
+      w?.resolve(j);
     });
-    p.on('exit', () => { if (this.p === p) this.p = null; for (const [id, w] of this.wait) { clearTimeout(w.t); w.resolve({ ok: false, error: 'engine-exited' }); this.wait.delete(id); } });
-    p.on('error', () => { if (this.p === p) this.p = null; });
+    p.on('exit', () => gone('it stopped'));
+    p.on('error', (e) => gone(e.message));
+    p.stdin.on?.('error', () => {}); // it stopped while being written to: `exit` says so
+    this.note = setTimeout(() => this.say('hackamore: waiting for the Mac engine to start (this Mac may be busy)'), START_NOTE_MS);
+    this.note.unref?.();
   }
-  req(op, args = {}, timeoutMs = 5000) {
-    if (!this.p) this.start();
+  // A hung app can stall an AX call past its own messaging timeout; the engine is restarted, not waited on.
+  arm(id, w, ms) {
+    w.t = setTimeout(() => {
+      this.wait.delete(id);
+      const p = this.p, silent = !this.answered;
+      this.p = null;
+      clearTimeout(this.note);
+      if (silent) this.silentAt = Date.now();
+      try { p?.kill('SIGKILL'); } catch { /* gone */ }
+      const dead = [...this.wait.values()];
+      this.wait.clear();
+      for (const x of dead) { clearTimeout(x.t); x.resolve({ ok: false, error: silent ? 'engine-silent' : 'engine-exited', message: `restarted while ${w.op} was waited for` }); }
+      w.resolve({ ok: false, error: silent ? 'engine-silent' : 'engine-timeout', message: `${w.op} took over ${ms} ms` });
+    }, ms);
+  }
+  send(op, args, timeoutMs) {
     const id = ++this.n;
-    if (!this.answered) timeoutMs = Math.max(timeoutMs, FIRST_ANSWER_MS);
     return new Promise((resolve) => {
-      // A hung app can stall an AX call past its own messaging timeout; the engine is restarted, not waited on.
-      const t = setTimeout(() => { this.wait.delete(id); const p = this.p; this.p = null; try { p?.kill('SIGKILL'); } catch { /* gone */ } resolve({ ok: false, error: 'engine-timeout', message: `${op} took over ${timeoutMs} ms` }); }, timeoutMs);
-      this.wait.set(id, { resolve, t });
+      const w = { op, resolve, timeoutMs };
+      this.wait.set(id, w);
+      this.arm(id, w, this.answered ? timeoutMs : Math.max(timeoutMs, FIRST_ANSWER_MS));
       this.p.stdin.write(JSON.stringify({ id, op, ...args }) + '\n');
     });
   }
-  stop() { const p = this.p; this.p = null; try { p?.stdin.end(); } catch { /* gone */ } }
+  req(op, args = {}, timeoutMs = 5000) {
+    if (this.silentAt && Date.now() - this.silentAt < SILENT_FOR_MS) return Promise.resolve({ ok: false, error: 'engine-silent', message: `no answer to ${op}: the engine isn't answering` });
+    if (!this.p) {
+      const again = this.n > 0;
+      this.start();
+      // Asked first after a restart, so a request a hung app stalls isn't given the time a start may take.
+      if (again && op !== 'trust') this.send('trust', {}, timeoutMs);
+    }
+    return this.send(op, args, timeoutMs);
+  }
+  stop() { const p = this.p; this.p = null; clearTimeout(this.note); try { p?.stdin.end(); } catch { /* gone */ } }
 }
 
 // The resident Ouro Reins Agent (src/agent.mjs): the same engine, run by its own LaunchAgent as a signed app so the
@@ -156,22 +191,40 @@ export async function engine({ socks = [AGENT_SOCK, LEGACY_SOCK] } = {}) {
   if (shared && (shared.trusted || Date.now() - shared.at < 10000)) return shared.e;
   const pick = async () => {
     const cands = [];
+    let agentSilent = false;
     for (const sock of socks) {
       if (!fs.existsSync(sock)) continue;
       const a = new SocketEngine(sock);
       const t = await a.req('trust', {}, 2000);
       if (t.ok) cands.push([a, t]); else a.stop();
+      if (t.error === 'engine-timeout' || t.error === 'engine-silent') agentSilent = true;
       if (t.ok && t.ax) break;
     }
     if (!cands.some(([, t]) => t.ax)) { const c = new Engine(stubEngineBin() ?? await engineBin()); c.kind = 'child'; const t = await c.req('trust', {}, 3000); cands.push([c, t]); }
     const best = cands.find(([, t]) => t.ax) || cands[0];
     for (const [e] of cands) if (e !== best[0]) e.stop();
+    best[0].agentSilent = agentSilent && !best[1].ax;
     return { e: best[0], trusted: Boolean(best[1].ax), at: Date.now() };
   };
   const old = shared;
   shared = await pick();
   if (old && old.e !== shared.e) old.e.stop();
   return shared.e;
+}
+
+// What to say when the engine gave no answer about itself. That says nothing about its permission.
+export function engineDown(E, t = {}) {
+  const agent = E.kind === 'agent' || E.agentSilent;
+  const who = agent ? "this Mac's installed agent" : 'the Mac engine';
+  const how = t.error === 'engine-exited' || t.error === 'agent-closed' || t.error === 'agent-down' ? `stopped before it answered${t.message ? ` (${t.message})` : ''}` : `didn't answer${agent ? '' : ` within ${FIRST_ANSWER_MS / 1000} s`}`;
+  const fix = `run it again once this Mac is less busy; if it still doesn't answer, ${agent ? 'restart the agent: hackamore agent install --force' : `delete ${path.join(CACHE, 'ax-engine-*')} and the next command builds it again`}`;
+  return Object.assign(new Error(`${who} ${how}. Fix: ${fix}`), { engineDown: true });
+}
+// The engine's word on its permissions; throws when it has none to give.
+export async function trustOf(E) {
+  const t = await E.req('trust');
+  if (t.ok === false || (E.agentSilent && !t.ax)) throw engineDown(E, t);
+  return t;
 }
 
 // ---------- protection ----------
@@ -229,7 +282,7 @@ export function roleOf(n) {
   return r || 'unknown';
 }
 const TEXTY = new Set(['statictext', 'heading', 'textfield', 'textarea', 'searchfield', 'combobox', 'cell']);
-const KEEP = new Set(['button', 'checkbox', 'radiobutton', 'textfield', 'textarea', 'searchfield', 'securetextfield', 'combobox', 'popupbutton', 'menubutton', 'slider', 'link', 'row', 'menuitem', 'statictext', 'heading', 'incrementor', 'disclosuretriangle', 'colorwell', 'tab', 'dockitem', 'datetimearea', 'stepper', 'switch', 'segmentedcontrol']);
+const KEEP = new Set(['button', 'checkbox', 'radiobutton', 'textfield', 'textarea', 'searchfield', 'securetextfield', 'combobox', 'popupbutton', 'menubutton', 'slider', 'link', 'row', 'menuitem', 'statictext', 'heading', 'incrementor', 'disclosuretriangle', 'colorwell', 'tab', 'dockitem', 'stepper', 'switch', 'segmentedcontrol']);
 const SCROLLERS = new Set(['scrollarea', 'table', 'outline', 'list', 'webarea', 'browser', 'collection']);
 const LANDMARK = new Set(['window', 'dialog', 'sheet', 'toolbar', 'tabgroup', 'table', 'outline', 'list', 'popover', 'webarea', 'group', 'scrollarea', 'splitgroup', 'browser']);
 const NAMED_LANDMARK = new Set(['group', 'scrollarea', 'splitgroup', 'list', 'table', 'outline']);
@@ -299,22 +352,30 @@ function hiddenText(n, e, { parentLabel, skipTitle = false, chars = true }) {
   const of = cut.at(-1);
   return {
     whole: of ? { ...(chars ? { chars: n.whole?.[of]?.chars ?? String(n[of]).length } : {}), hash: sha12(cut.map((k) => exactText(n, k))) } : null,
-    rest: keys.filter((k) => k !== labelKey && k !== valueKey).map((k) => [k, exactText(n, k)]).filter(([, t]) => t !== label && t !== e?.value && t !== parentLabel),
+    // a text shown elsewhere on the element or its parent is only noted as there, so that going away is a change too
+    rest: keys.filter((k) => k !== labelKey && k !== valueKey).map((k) => { const t = exactText(n, k); return [k, t === label ? { as: 'label' } : t === e?.value ? { as: 'value' } : t === parentLabel ? { as: 'parent' } : t]; }),
   };
 }
 
 // The engine's keys come in a new order each time it starts, and a different order would look like a change.
 const inOrder = (o) => Object.fromEntries(Object.entries(o).sort(([x], [y]) => (x < y ? -1 : 1)));
 
+// What an element that isn't listed is: a change in one of these is a change on the screen, shown or not.
+const stateOf = (n, framed = true) => ({ ...(framed && n.frame ? { frame: n.frame } : {}), ...(n.enabled === false ? { enabled: false } : {}), ...(n.focused ? { focused: true } : {}), ...(n.selected ? { selected: true } : {}), ...(n.rows ? { rows: n.rows } : {}) });
+const ATTR_NAMES = { AXDescription: 'description', AXValue: 'value' };
+
 // Raw engine windows (+ optional alert windows) → the screen's elements, each { i, ref, role, label, ... } plus a
 // hidden `at` ({ pid, p }) that only the Mac running the engine uses. Pure, so tests drive it with fixtures. `unshown`
 // lists what is on the screen but not in the elements, `unread` what holds something the engine couldn't read; `whole: false`
-// says the engine is too old to know a text's length.
+// says the engine is too old to know a text's length. `dates`: date fields that aren't elements. They are kept apart
+// because an element more would rename and renumber the ones saved journeys name. `notGiven`: what the app holds back
+// even when nothing is wrong ("description of image").
 export function prune(windows, { pid = 0, max = MAX_ELEMENTS, scope = '', whole = true } = {}) {
-  const out = [], unshown = [], unread = [], nth = new Map();
+  const out = [], unshown = [], unread = [], dates = [], notGiven = new Set(), nth = new Map();
   // named by what it is, not by its path or place, so a new window title or element isn't a change here
   const leaveOut = (name, rest) => { const n = (nth.get(name) || 0) + 1; nth.set(name, n); if (rest.length) unshown.push([name, n, ...rest]); };
-  const walk = (n, trail, clip, parentLabel) => {
+  // `bare`: inside something of no size. What is visible there isn't listed, only compared.
+  const walk = (n, trail, clip, parentLabel, bare = false) => {
     const role = roleOf(n);
     const label = labelOf(n);
     const f = Array.isArray(n.frame) ? n.frame : null;
@@ -324,7 +385,7 @@ export function prune(windows, { pid = 0, max = MAX_ELEMENTS, scope = '', whole 
     const pressy = acts.some((a) => PRESSY.includes(a));
     const isWindow = trail.length === 0;
     let keep = false;
-    if (visible && !isWindow) {
+    if (visible && !isWindow && !bare) {
       if (KEEP.has(role)) keep = role === 'statictext' || role === 'heading' ? Boolean(label) && label !== parentLabel : true;
       else if (pressy || n.settable || n.focused) keep = true;
       else if (role === 'image' && label && acts.length) keep = true;
@@ -332,14 +393,19 @@ export function prune(windows, { pid = 0, max = MAX_ELEMENTS, scope = '', whole 
     }
     const mySeg = seg(role, label);
     const full = [...trail, mySeg];
-    if (visible && n.unread) unread.push(mySeg);
+    const secret = n.secure || n.subrole === SEALED;
+    if (visible && (n.unread || (secret && !keep))) unread.push(mySeg);
+    if (visible) for (const a of n.not_given || []) notGiven.add(`${ATTR_NAMES[a] || a} of ${role}`);
+    // what the app gives in another form than text (a date), and the focus when only the app says where it is
+    const other = secret ? {} : { ...(n.other || {}) };
+    const extra = () => [...Object.keys(other).sort().map((k) => [`other ${k}`, other[k]]), ...(n.app_focus ? [['app_focus']] : [])];
     if (keep) {
       const can = [];
       if (f && role !== 'statictext' && role !== 'heading' || pressy) can.push('click');
       if (n.settable && !n.secure) can.push('set_value');
       if (SCROLLERS.has(role)) can.push('scroll');
-      const other = acts.filter((a) => !['AXPress', 'AXRaise'].includes(a));
-      if (other.length) can.push('perform');
+      const more = acts.filter((a) => !['AXPress', 'AXRaise'].includes(a));
+      if (more.length) can.push('perform');
       if (['textfield', 'textarea', 'searchfield', 'combobox'].includes(role)) can.push('type_text');
       if (role === 'securetextfield') can.push('type_secret');
       const e = { role, label: label || null, full: full.join(' > '), at: { pid, p: n.p } };
@@ -352,6 +418,10 @@ export function prune(windows, { pid = 0, max = MAX_ELEMENTS, scope = '', whole 
         const flat = clean(n.value, 120);
         if (v != null && flat != null && flat !== v) e.flat = flat;
       }
+      if (e.value == null && n.value == null && other.AXValue != null) {
+        e.value = clean(other.AXValue, 120);
+        if (e.value === other.AXValue) delete other.AXValue;
+      }
       if (n.enabled === false) e.enabled = false;
       if (n.focused) e.focused = true;
       if (n.selected) e.selected = true;
@@ -359,23 +429,29 @@ export function prune(windows, { pid = 0, max = MAX_ELEMENTS, scope = '', whole 
       if (f) e.frame = f;
       if (can.length) e.can = can;
       if (n.rows) e.rows = n.rows; // a table or outline shows only its visible rows: scroll it for the rest
-      if (other.length) e.actions = other;
+      if (more.length) e.actions = more;
       if (n.subrole === SEALED && role !== 'securetextfield') e.unread = true; // a password field AppKit calls a text field
       const hidden = hiddenText(n, e, { parentLabel, chars: whole });
       if (hidden.whole) e.whole_text = hidden.whole;
-      leaveOut(mySeg, hidden.rest);
+      leaveOut(mySeg, [...hidden.rest, ...extra()]);
       out.push(e);
     } else if (visible) {
-      const { rest } = hiddenText(n, null, { parentLabel, skipTitle: n === windows[0] && !scope && !n.whole?.title });
-      leaveOut(role, n.selection ? [...rest, ['selection', inOrder(n.selection)]] : rest);
+      const front = n === windows[0] && !scope; // its title and frame are the screen's `window`
+      const date = role === 'datetimearea' && !secret ? other.AXValue ?? rawText(n, 'value') : null;
+      if (date != null) {
+        const d = { label: label || null, value: clean(date, 120), ...stateOf(n) };
+        dates.push(d);
+        if (d.value === other.AXValue) delete other.AXValue;
+      }
+      const { rest } = hiddenText(n, null, { parentLabel, skipTitle: front && !n.whole?.title });
+      leaveOut(role, [...rest, ...extra(), ['state', stateOf(n, !front)], ...(n.selection ? [['selection', inOrder(n.selection)]] : [])]);
     }
-    if (zero && !isWindow) return;
     // Landmarks name the path; unnamed plain containers don't, so a ref doesn't change when a group is added.
     const landmark = isWindow || (LANDMARK.has(role) && (!NAMED_LANDMARK.has(role) || label));
     const nextTrail = landmark && !keep ? full : keep ? full : trail;
     const nextClip = SCROLLERS.has(role) && f ? f : clip;
     const nextParentLabel = keep || landmark ? label : parentLabel;
-    for (const k of n.children || []) walk(k, nextTrail, nextClip, nextParentLabel);
+    for (const k of n.children || []) walk(k, nextTrail, nextClip, nextParentLabel, bare || Boolean(zero && !isWindow));
   };
   for (const w of windows || []) walk(w, [], null, null);
   // Shortest unique ref: the last segment, then more of the path, then an occurrence number.
@@ -399,7 +475,8 @@ export function prune(windows, { pid = 0, max = MAX_ELEMENTS, scope = '', whole 
   const kept = out.slice(0, max);
   kept.forEach((e, i) => { e.i = i; });
   const past = out.slice(max);
-  return { elements: kept, dropped: past.length, unshown: [...unshown, ...past.map(publicEl)], unread };
+  unread.push(...past.filter((e) => e.unread || e.role === 'securetextfield').map((e) => e.ref));
+  return { elements: kept, dropped: past.length, unshown: [...unshown, ...past.map(publicEl)], unread, dates, notGiven: [...notGiven] };
 }
 
 // The element an input names: "#12", an exact ref, or (replays) a unique suffix match on the full path.
@@ -428,7 +505,7 @@ const obj = (properties = {}, required = []) => ({ type: 'object', properties, r
 export const KEY_PATTERN = '^((cmd|command|shift|alt|option|opt|ctrl|control|fn)\\+)*([a-z0-9]|return|enter|tab|space|delete|backspace|escape|esc|forwarddelete|home|end|pageup|pagedown|left|right|up|down|f[1-9]|f1[0-2]|[-=\\[\\];\',./`\\\\])$';
 const publicEl = ({ at: _a, full: _f, flat: _l, ...e }) => e;
 
-export function uiScreen({ host, layer = 'ax', front = null, target = null, window = null, alerts = [], elements = [], dropped = 0, menus = [], apps = [], installed = [], gate = null, ax = null, prot = null, secrets = [], truncated = false, ms = null, errors = [], now = Date.now(), note = null, accessory = [], unshown = null, unread = [], cutShort = false, menusRead = true }) {
+export function uiScreen({ host, layer = 'ax', front = null, target = null, window = null, alerts = [], elements = [], dropped = 0, menus = [], apps = [], installed = [], gate = null, ax = null, prot = null, secrets = [], truncated = false, ms = null, errors = [], now = Date.now(), note = null, accessory = [], unshown = null, unread = [], cutShort = false, menusRead = true, dates = [], notGiven = [], hidden = false }) {
   const pub = elements.map(publicEl);
   const refsWith = (c) => elements.filter((e) => (e.can || []).includes(c)).map((e) => e.ref);
   const idx = (c) => elements.filter((e) => (e.can || []).includes(c)).map((e) => `#${e.i}`);
@@ -436,11 +513,12 @@ export function uiScreen({ host, layer = 'ax', front = null, target = null, wind
   const appName = target?.name || front?.name || null;
   const state = {
     layer,
-    app: target ? { name: target.name, bundle: target.bundle || null, pid: target.pid, front: Boolean(front && target.pid === front.pid) } : null,
-    window: window ? { title: window.title || null, frame: window.frame || null } : null,
+    app: target ? { name: target.name, bundle: target.bundle || null, pid: target.pid, front: Boolean(front && target.pid === front.pid), ...(hidden ? { hidden: true } : {}) } : null,
+    window: window ? { title: window.title || null, frame: window.frame || null, ...(window.minimized ? { minimized: true } : {}) } : null,
     alerts,
     elements: pub,
   };
+  if (dates.length) state.dates = dates; // date fields that can't be pressed or typed into as they are
   if (prot) state.protected = prot;
   // Windows of menu-bar and agent apps on the screen (not in the app list): `hackamore ls <app>` drives them.
   if (accessory.length) state.accessory = accessory.map((a) => ({ app: a.name, pid: a.pid, windows: a.windows.map((w) => ({ title: w.title, frame: w.frame })) }));
@@ -489,7 +567,7 @@ export function uiScreen({ host, layer = 'ax', front = null, target = null, wind
     path: ['mac', host, ...(appName ? [appName] : []), ...(winTitle ? [winTitle] : [])],
     state,
     // person is context, not state: its idle seconds tick, and state changes only when the screen does
-    context: { as_of: new Date(now).toISOString(), ms, person: gate ? { active: !gate.open, idle_s: gate.idle ?? null, why: gate.why } : null, truncated: truncated || dropped > 0 || undefined, dropped: dropped || undefined, ...(cutShort ? { cut_short: true } : {}), ...(unread.length ? { unread: [...new Set(unread)].slice(0, 5) } : {}), ...(menusRead ? {} : { menus_read: false }), front: front ? front.name : null, running: apps.map((a) => a.name), errors },
+    context: { as_of: new Date(now).toISOString(), ms, person: gate ? { active: !gate.open, idle_s: gate.idle ?? null, why: gate.why } : null, truncated: truncated || dropped > 0 || undefined, dropped: dropped || undefined, ...(cutShort ? { cut_short: true } : {}), ...(unread.length ? { unread: [...new Set(unread)].slice(0, 5) } : {}), ...(notGiven.length ? { not_given: [...new Set(notGiven)].sort() } : {}), ...(menusRead ? {} : { menus_read: false }), front: front ? front.name : null, running: apps.map((a) => a.name), errors },
     actions,
   };
 }
@@ -585,7 +663,8 @@ function unreadPart(view) {
   const s = view.state || {};
   if (s.layer === 'none') return "this Mac's screen can't be read";
   if (s.layer === 'ax' && s.protected?.read === false) return `${s.app?.name || 'this app'} is protected, so it isn't read`;
-  if ((view.context?.errors || []).some((e) => /^tree:/.test(e))) return "the app didn't answer in time";
+  if ((view.context?.errors || []).some((e) => /^(tree|front|windows|apps):/.test(e))) return "the app or this Mac didn't answer in time";
+  if ((view.context?.errors || []).some((e) => /^menus:/.test(e))) return 'not every menu item could be read';
   if (view.context?.cut_short) return 'the window holds more than one read covers';
   if ((s.alerts || []).some((a) => a.text === undefined)) return "a system alert is up, and its text isn't read";
   if (view.context?.unread?.length) return `the app didn't give everything in a form this read can take: ${view.context.unread.join(', ')}`;
@@ -612,6 +691,7 @@ export function screenChanges(held, next) {
   const was = menuItemsOf(held), now = menuItemsOf(next);
   const named = (v) => (v.actions || []).map((a) => a.name).filter((n) => n !== 'menu');
   drop('state', 'menus');
+  if (d.state?.dates) { const old = held.state.dates || [], changed = d.state.dates.filter((x) => !old.some((y) => eq(x, y))); if (changed.length) d.state.dates = changed; }
   if (d.state_del) { d.state_del = d.state_del.filter((k) => k !== 'menus' && k !== 'unshown_text'); if (!d.state_del.length) delete d.state_del; }
   if (d.actions_put) { d.actions_put = d.actions_put.filter((a) => a.name !== 'menu'); if (!d.actions_put.length) delete d.actions_put; }
   if (eq(named(held), named(next))) delete d.actions_order;
@@ -622,10 +702,10 @@ export function screenChanges(held, next) {
 
   const hashes = [held, next].map((v) => v.state?.unshown_text);
   drop('state', 'unshown_text');
-  if (hashes[0] && hashes[1] && hashes[0] !== hashes[1]) d.unshown = next.state.layer === 'pixels' ? `text this screen leaves out changed: too faint to be sure of, or past the first ${MAX_ELEMENTS}` : `something this screen leaves out changed: a tooltip, the name of a group, a progress or scroll bar, or an element past the first ${MAX_ELEMENTS}`;
+  if (hashes[0] && hashes[1] && hashes[0] !== hashes[1]) d.unshown = next.state.layer === 'pixels' ? `text this screen leaves out changed: too faint to be sure of, or past the first ${MAX_ELEMENTS}` : `something this screen leaves out changed: a tooltip, a progress or scroll bar, the name, place or state (selected, turned off) of something that isn't listed, or an element past the first ${MAX_ELEMENTS}`;
 
-  const { as_of: _a, ms: _m, person: pp, cut_short: _s, unread: _v, menus_read: _r, ...before } = held.context || {};
-  const { as_of: _b, ms: _n, person: np, cut_short: _t, unread: _w, menus_read: _u, ...after } = next.context || {};
+  const { as_of: _a, ms: _m, person: pp, cut_short: _s, unread: _v, not_given: ng1 = [], menus_read: _r, ...before } = held.context || {};
+  const { as_of: _b, ms: _n, person: np, cut_short: _t, unread: _w, not_given: ng2 = [], menus_read: _u, ...after } = next.context || {};
   const context = {};
   if (pp?.active !== np?.active) context.person = np ?? null;
   for (const k of new Set([...Object.keys(before), ...Object.keys(after)])) if (!eq(before[k], after[k])) context[k] = after[k] ?? null;
@@ -633,7 +713,9 @@ export function screenChanges(held, next) {
   const now1 = unreadPart(next), then = unreadPart(held);
   const unsure = now1 ?? (then && `in the earlier read, ${then}`);
   const same = !unsure && !Object.keys(d).length && !Object.keys(context).length;
-  return { diff: { rev, since, ...d, ...(same ? { same: true } : {}), ...(same && next.state?.layer === 'pixels' ? { compared: 'the text found in the picture' } : {}), ...(unsure ? { unsure } : {}), ...(noMenus ? { left_out: ['menus'] } : {}), ...(Object.keys(context).length ? { context } : {}) } };
+  // what the app holds back even when all is well doesn't make a screen uncertain, but it is what `same` doesn't cover
+  const notGiven = [...new Set([...ng1, ...ng2])].sort();
+  return { diff: { rev, since, ...d, ...(same ? { same: true } : {}), ...(same && notGiven.length ? { not_given: notGiven } : {}), ...(same && next.state?.layer === 'pixels' ? { compared: 'the text found in the picture' } : {}), ...(unsure ? { unsure } : {}), ...(noMenus ? { left_out: ['menus'] } : {}), ...(Object.keys(context).length ? { context } : {}) } };
 }
 
 // ---------- reading this Mac (runs next to the engine) ----------
@@ -745,7 +827,7 @@ export async function look({ app = null, menus = true, host = 'local', me = null
   const E = eng || (await engine());
   const G = await import('./gate.mjs');
   const now = Date.now();
-  if (!cache.trust || now - cache.trustAt > 10000 || cache.trustOf !== E) { cache.trust = await E.req('trust'); cache.trustAt = now; cache.trustOf = E; }
+  if (!cache.trust || now - cache.trustAt > 10000 || cache.trustOf !== E) { cache.trust = await trustOf(E); cache.trustAt = now; cache.trustOf = E; }
   if (!cache.installed || now - cache.installedAt > 60000) { cache.installed = installed(); cache.installedAt = now; }
   cache.secrets ??= secretsFor(me);
   const trust = { ...cache.trust, engine: E.kind || 'child' };
@@ -753,17 +835,20 @@ export async function look({ app = null, menus = true, host = 'local', me = null
   const gv = G.ownedVerdict(gm, gateState ? gateState() : G.loadState());
   const gate = { ...gv, idle: gm.idle };
   // The app list changes rarely; the front app is one cheap call every time.
-  if (app || !cache.apps || now - cache.appsAt > 2000) { cache.apps = await E.req('apps'); cache.appsAt = now; }
-  const frontR = await E.req('front');
-  const winsR = await E.req('windows');
+  const errors = [];
+  const answer = (what, r) => { if (r.ok === false || r.unread) errors.push(`${what}: ${r.error || 'not all of it could be read'}${r.message ? ` (${r.message})` : ''}`); return r; };
+  const askApps = async () => { cache.apps = answer('apps', await E.req('apps')); cache.appsAt = cache.apps.ok === false ? 0 : now; };
+  if (app || !cache.apps || now - cache.appsAt > 2000) await askApps();
+  const frontR = answer('front', await E.req('front'));
+  const winsR = answer('windows', await E.req('windows'));
   const apps = [...(cache.apps.apps || [])];
   const front = frontR.front || cache.apps.front || null;
-  if (front && !apps.some((a) => a.pid === front.pid)) { cache.apps = await E.req('apps'); cache.appsAt = now; }
+  if (front && !apps.some((a) => a.pid === front.pid)) await askApps();
   const accessory = accessoryApps(winsR.windows || [], cache.apps.apps || []);
   if (accessory.length) apps.push(...accessory.filter((x) => !apps.some((a) => a.pid === x.pid)));
   const inst = [...cache.installed.keys()].sort();
   const alertWins = (winsR.windows || []).filter(isAlert);
-  const base = { host, front, apps, installed: inst, gate, errors: [], secrets: cache.secrets, accessory };
+  const base = { host, front, apps, installed: inst, gate, errors, secrets: cache.secrets, accessory };
   const finish = (view, extra) => { view.rev = revOf(view); view.context.ms = Date.now() - t0; return { trust, base, view, apps, front, gate, installedMap: cache.installed, ...extra }; };
   if (!trust.ax) {
     return finish(uiScreen({ ...base, layer: 'none', ax: { trusted: false, engine: trust.engine, screen_capture: Boolean(trust.screen_capture), fix: PERMISSION_FIX }, note: 'no accessibility tree here: hackamore ls --layer pixels works where a pixel driver exists (this Mac\'s own screen once the agent may record it, or a KVM through housesitter)' }), { elements: [], menuMap: new Map() });
@@ -783,7 +868,8 @@ export async function look({ app = null, menus = true, host = 'local', me = null
   const elements = [];
   let dropped = 0, window = null, truncated = false, prot = prot0, menuItems = [], menuMap = new Map();
   const alerts = [];
-  const unshown = [], unread = [];
+  const unshown = [], unread = [], dates = [], notGiven = [];
+  let hidden = false;
   let exact = true, cutShort = false, menusRead = Boolean(menus);
   // Blocking alerts first: they are what a person would see on top.
   for (const aw of alertWins) {
@@ -793,7 +879,7 @@ export async function look({ app = null, menus = true, host = 'local', me = null
       const text = textsOf(t.windows || []).join(' · ');
       a.text = text.slice(0, 400);
       const pr = prune(t.windows || [], { pid: aw.pid, scope: 'alert', whole: Boolean(t.whole_text) });
-      unshown.push(...pr.unshown); unread.push(...pr.unread);
+      unshown.push(...pr.unshown, ...pr.dates); unread.push(...pr.unread, ...(t.unread || [])); notGiven.push(...pr.notGiven);
       exact &&= Boolean(t.whole_text && t.all_values);
       cutShort ||= !t.ok || Boolean(t.truncated);
       const hasSecure = pr.elements.some((e) => e.role === 'securetextfield');
@@ -806,20 +892,24 @@ export async function look({ app = null, menus = true, host = 'local', me = null
     if (!t.ok) base.errors.push(`tree: ${t.error}${t.message ? ` (${t.message})` : ''}`);
     truncated = Boolean(t.truncated);
     const w0 = (t.windows || [])[0];
-    window = w0 ? { title: w0.title || null, frame: w0.frame || null } : null;
+    window = w0 ? { title: w0.title || null, frame: w0.frame || null, minimized: Boolean(w0.minimized) } : null;
+    hidden = Boolean(t.hidden);
     prot = protection(target, window?.title) || prot0;
     const pr = prune(t.windows || [], { pid: target.pid, max: MAX_ELEMENTS - elements.length, whole: Boolean(t.whole_text) });
     elements.push(...pr.elements);
-    unshown.push(...pr.unshown); unread.push(...pr.unread);
+    unshown.push(...pr.unshown, ...(t.focus_outside ? [['focus', t.focus_outside]] : []));
+    unread.push(...pr.unread, ...(t.unread || [])); notGiven.push(...pr.notGiven); dates.push(...pr.dates);
     exact &&= Boolean(t.whole_text && t.all_values);
     cutShort ||= truncated;
     // A menu-bar app's status items (AXExtrasMenuBar): pressing one opens its menu or panel, no pointer.
     if (target.accessory) {
       const x = await E.req('extras', { pid: target.pid }).catch(() => null);
       cutShort ||= !x?.ok;
+      if (x?.unread) unread.push(`the status items of ${target.name}`);
       for (const it of x?.extras || []) {
         const label = it.title || it.desc || target.name;
-        unshown.push([exactText(it, 'title'), exactText(it, 'desc')]);
+        unshown.push([...['title', 'desc', 'value', 'help'].map((k) => exactText(it, k)), inOrder(it.other || {}), stateOf(it, false)]);
+        for (const a of it.not_given || []) notGiven.push(`${ATTR_NAMES[a] || a} of menubaritem`);
         if (it.unread) unread.push(`menubaritem[${label}]`);
         elements.push({ role: 'menubaritem', label, full: `menu bar > menubaritem[${label}]`, ref: `menu bar > menubaritem[${label}]`, at: { pid: target.pid, p: it.p }, ...(it.frame ? { frame: it.frame } : {}), can: ['click'] });
       }
@@ -850,7 +940,7 @@ export async function look({ app = null, menus = true, host = 'local', me = null
   const note = prot && !prot.read ? `not read: ${prot.why}`
     : !window && target ? `${target.name} has no window on this screen (none open, minimized, or on another Space): open one with menu/press_key, or activate it`
       : !elements.length ? 'this window exposes no accessibility elements (canvas or Electron?): try --layer pixels' : null;
-  const view = uiScreen({ ...base, layer: 'ax', target, window, alerts, elements, dropped, menus: menuItems, prot, truncated, note, unshown: exact ? unshown : null, unread, cutShort, menusRead, ax: { trusted: true, engine: trust.engine, screen_capture: Boolean(trust.screen_capture) } });
+  const view = uiScreen({ ...base, layer: 'ax', target, window, alerts, elements, dropped, menus: menuItems, prot, truncated, note, unshown: exact ? unshown : null, unread, cutShort, menusRead, dates, notGiven, hidden, ax: { trusted: true, engine: trust.engine, screen_capture: Boolean(trust.screen_capture) } });
   // The screen's identity (front app, window, alerts), without the elements, values and frames, which can keep
   // streaming (a folder filling in, a window animating) long after the action has landed.
   const sig = createHash('sha256').update(JSON.stringify([view.focus, window?.title, front?.pid, alerts.map((a) => a.owner)])).digest('hex').slice(0, 12);
@@ -1117,13 +1207,13 @@ export async function act(action, input = {}, opts = {}) {
   const nextApp = switching ? null : (target || (L.target?.pid !== L.front?.pid ? L.target?.pid && L.target.name : null));
   const wantFront = switching ? input.app : null;
   if (switching) cache.menus.clear();
-  const after = settleMode === 'none' ? await look({ ...lookOpts, app: nextApp })
-    : await settle(() => look({ ...lookOpts, app: nextApp }), L, {
+  const after = await (settleMode === 'none' ? look({ ...lookOpts, app: nextApp })
+    : settle(() => look({ ...lookOpts, app: nextApp }), L, {
       quietMs: settleIn ?? (switching ? 300 : 100),
       maxMs: switching ? 4000 : 800,
       waitFor: wantFront ? (x) => x.front?.name === wantFront || x.front?.name?.toLowerCase().startsWith(String(wantFront).toLowerCase()) : null,
       probeFn: () => windowProbe(E),
-    });
+    })).catch((e) => { if (e.engineDown) e.message = `${action} may have run, but then ${e.message}`; throw e; });
   ms.settle = Date.now() - t2; ms.total = Date.now() - T0;
   const bg = g.background ? { background: true } : {};
   if (!r.ok) return { code: 1, L: after, reply: { ok: false, failed: 'action-failed', action, message: r.message || r.error || 'failed', on: el?.ref || null, ms, ...bg } };
@@ -1197,39 +1287,48 @@ export async function batch(steps, opts = {}) {
   const E = opts.eng || (await engine());
   const t0 = Date.now();
   const results = [];
-  let L = null, code = 0, reply = null;
-  if (opts.app) {
-    L = await look({ ...opts, eng: E });
-    if (L.refusal) return { code: 2, L, reply: { ...L.refusal, steps: results, ms: Date.now() - t0 } };
-  }
-  for (const [n, s] of (steps || []).entries()) {
-    const ts = Date.now();
-    if (s.action) {
-      const last = n === (steps.length - 1);
-      const r = await act(s.action, s.input || {}, { ...opts, eng: E, app: s.app || opts.app, settleMode: last || s.until ? 'full' : 'none' });
-      L = r.L || L;
-      results.push({ n, action: s.action, ok: r.code === 0, on: r.reply.on ?? null, how: r.reply.how ?? undefined, ms: Date.now() - ts, ...(r.code ? { refused: r.reply.refused, failed: r.reply.failed, message: r.reply.message, path: r.reply.path } : {}) });
-      if (r.code) { code = r.code; reply = r.reply; break; }
+  let L = null, code = 0, reply = null, at = null;
+  try {
+    if (opts.app) {
+      L = await look({ ...opts, eng: E });
+      if (L.refusal) return { code: 2, L, reply: { ...L.refusal, steps: results, ms: Date.now() - t0 } };
     }
-    if (s.until) {
-      const end = Date.now() + (s.timeout_ms ?? 2000);
-      const target = s.app || opts.app;
-      if (!L || (target && pickApp(L.apps || [], target)?.pid !== L.target?.pid)) L = await look({ ...opts, eng: E, app: target });
-      if (L.refusal) { code = 2; reply = L.refusal; break; }
-      const ok = (x) => uiHolds(s.until, x, holds);
-      while (!ok(L) && Date.now() < end) { await sleep(20); L = await look({ ...opts, eng: E, app: target }); if (L.refusal) break; }
-      if (L.refusal) { code = 2; reply = L.refusal; break; }
-      if (!ok(L)) {
-        code = 1;
-        const message = untilMessage(s.until, L, holds);
-        results.push({ n, until: s.until, ok: false, failed: 'until-not-met', message, ms: Date.now() - ts });
-        reply = { ok: false, failed: 'until-not-met', message, step: n, until: s.until };
-        break;
+    for (const [n, s] of (steps || []).entries()) {
+      const ts = Date.now();
+      at = { n, ...(s.action ? { action: s.action } : { until: s.until }) };
+      if (s.action) {
+        const last = n === (steps.length - 1);
+        const r = await act(s.action, s.input || {}, { ...opts, eng: E, app: s.app || opts.app, settleMode: last || s.until ? 'full' : 'none' });
+        L = r.L || L;
+        results.push({ n, action: s.action, ok: r.code === 0, on: r.reply.on ?? null, how: r.reply.how ?? undefined, ms: Date.now() - ts, ...(r.code ? { refused: r.reply.refused, failed: r.reply.failed, message: r.reply.message, path: r.reply.path } : {}) });
+        if (r.code) { code = r.code; reply = r.reply; break; }
       }
-      if (!s.action) results.push({ n, until: s.until, ok: true, ms: Date.now() - ts });
+      if (s.until) {
+        const end = Date.now() + (s.timeout_ms ?? 2000);
+        const target = s.app || opts.app;
+        if (!L || (target && pickApp(L.apps || [], target)?.pid !== L.target?.pid)) L = await look({ ...opts, eng: E, app: target });
+        if (L.refusal) { code = 2; reply = L.refusal; break; }
+        const ok = (x) => uiHolds(s.until, x, holds);
+        while (!ok(L) && Date.now() < end) { await sleep(20); L = await look({ ...opts, eng: E, app: target }); if (L.refusal) break; }
+        if (L.refusal) { code = 2; reply = L.refusal; break; }
+        if (!ok(L)) {
+          code = 1;
+          const message = untilMessage(s.until, L, holds);
+          results.push({ n, until: s.until, ok: false, failed: 'until-not-met', message, ms: Date.now() - ts });
+          reply = { ok: false, failed: 'until-not-met', message, step: n, until: s.until };
+          break;
+        }
+        if (!s.action) results.push({ n, until: s.until, ok: true, ms: Date.now() - ts });
+      }
     }
+    L = L || (await look({ ...opts, eng: E }));
+  } catch (e) {
+    if (!e.engineDown) throw e;
+    // the steps that ran are still told, without a screen: there is none to read
+    const failed = { ok: false, failed: 'action-failed', message: e.message };
+    if (at && results.at(-1)?.n !== at.n) results.push({ ...at, ...failed });
+    return { code: 1, L: null, reply: { ...failed, steps: results, ms: Date.now() - t0 } };
   }
-  L = L || (await look({ ...opts, eng: E }));
   return { code, L, reply: { ok: code === 0, ...(reply || {}), steps: results, ms: Date.now() - t0 } };
 }
 
@@ -1345,9 +1444,9 @@ export async function busHandler(a = {}, { me = null, ...ctx } = {}) {
       const v = await P.pixelLook({ driver: drv, ocr, host: a.host || me || 'local', gate: await gateMachine(E) });
       return out(0, { ok: true }, v.view);
     }
-    if (a.cmd === 'focus') { const r = await focusFacts(await engine()); return out(0, r); }
-    if (a.cmd === 'windows') { const r = await appWindows(await engine(), a.bundle); return out(r.ok ? 0 : 1, r); }
-    if (a.cmd === 'place') { const r = await placeWindows(await engine(), a.bundle, a.windows || []); return out(r.ok ? 0 : 1, r); }
+    if (a.cmd === 'focus') { const E = await engine(); await trustOf(E); const r = await focusFacts(E); return out(0, r); }
+    if (a.cmd === 'windows') { const E = await engine(); await trustOf(E); const r = await appWindows(E, a.bundle); return out(r.ok ? 0 : 1, r); }
+    if (a.cmd === 'place') { const E = await engine(); await trustOf(E); const r = await placeWindows(E, a.bundle, a.windows || []); return out(r.ok ? 0 : 1, r); }
     const common = { app: a.app, idleMin: a.idle || 90, me, host: a.host || me || 'local', ours: a.ours ?? null, ...(a.diff ? { menuAgeMs: 0 } : {}), ...ctx }; // --diff compares menus too, so it never uses ones read before the action
     if (a.cmd === 'ls') { const L = await look({ ...common, menus: a.menus !== false }); return L.refusal ? out(2, L.refusal) : out(0, { ok: true }, L.view); }
     if (a.cmd === 'do') { const r = await act(a.action, a.input || {}, common); return out(r.code, r.reply, r.L?.refusal ? null : r.L?.view); }
@@ -1420,7 +1519,7 @@ export const localTransport = async (args) => ({ ok: true, ...(await busHandler(
 export function commandTransport(command, { spawnFn = spawn, why = null } = {}) {
   // The other Mac's wire takes --why too, so the person's reason travels with the request.
   const remote = why ? `${command} --why '${String(why).replace(/'/g, `'\\''`)}'` : command;
-  return (args, { timeoutMs = 15000 } = {}) => new Promise((resolve) => {
+  return (args, { timeoutMs = 20000 } = {}) => new Promise((resolve) => {
     const p = spawnFn('/bin/sh', ['-c', remote], { stdio: ['pipe', 'pipe', 'pipe'] });
     let stdout = '', stderr = '';
     const t = setTimeout(() => { p.kill('SIGKILL'); resolve({ ok: false, exit: 1, stdout, message: `no reply within ${timeoutMs} ms from \`${command}\``, via: command }); }, timeoutMs);
@@ -1433,7 +1532,7 @@ export function commandTransport(command, { spawnFn = spawn, why = null } = {}) 
   });
 }
 
-export async function callUi(host, args, { transport = localTransport, timeoutMs = 15000, dir = CACHE, useCache = true } = {}) {
+export async function callUi(host, args, { transport = localTransport, timeoutMs = 20000, dir = CACHE, useCache = true } = {}) {
   const cached = useCache ? readScreen(host, dir) : null;
   // The KVM's pixel layer marks its own input here on the controller; the Mac counts it as ours, not a person's.
   let ours = null;

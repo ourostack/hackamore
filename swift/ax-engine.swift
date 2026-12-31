@@ -32,13 +32,21 @@ func reply(_ o: [String: Any]) {
 // ---------- reading ----------
 
 let readAttrs = ["AXRole", "AXSubrole", "AXTitle", "AXDescription", "AXValue", "AXIdentifier", "AXEnabled", "AXFocused",
-                 "AXPosition", "AXSize", "AXChildren", "AXHelp", "AXPlaceholderValue", "AXSelected", "AXSelectedTextRange"] as [CFString]
+                 "AXPosition", "AXSize", "AXChildren", "AXHelp", "AXPlaceholderValue", "AXSelected", "AXSelectedTextRange",
+                 "AXSelectedChildren", "AXSelectedRows", "AXSelectedCells"] as [CFString]
 let textAttrs: Set<String> = ["AXTitle", "AXDescription", "AXValue", "AXHelp", "AXPlaceholderValue"]
 // The answers that say an element has no such attribute. Any other error is a value we failed to read.
 let notThere: Set<AXError> = [.noValue, .attributeUnsupported, .notImplemented]
-// TextEdit, Finder and Calendar answer a plain failure for what they list but don't fill in (a window's value, a text's
-// description), so it counts only for the value of an element that is there to hold one.
-let holdsValue: Set<String> = ["AXTextField", "AXTextArea", "AXComboBox", "AXStaticText", "AXDateTimeArea", "AXCheckBox", "AXRadioButton", "AXPopUpButton", "AXSlider", "AXIncrementor", "AXLevelIndicator", "AXProgressIndicator", "AXColorWell"]
+// TextEdit, Finder and Calendar answer a plain failure, in windows where nothing is wrong, for a description and for the
+// value of a window or an outline (seen on macOS 15, 2026-12). Those are told apart as `not_given`: the read is good,
+// and only a change in just that can't be seen. A failure for anything else is a value we failed to read.
+func quietFailure(_ name: String, role: String?) -> Bool {
+  name == "AXDescription" || (name == "AXValue" && ["AXWindow", "AXOutline"].contains(role ?? ""))
+}
+// An identifier is never compared, and a subrole only where it can say that a text field holds a password.
+func compared(_ name: String, role: String?) -> Bool {
+  name == "AXSubrole" ? ["AXTextField", "AXTextArea", "AXComboBox"].contains(role ?? "") : name != "AXIdentifier"
+}
 
 func shortHash(_ s: String) -> String { SHA256.hash(data: Data(s.utf8)).prefix(6).map { String(format: "%02x", $0) }.joined() }
 
@@ -63,9 +71,11 @@ func readable(_ v: Any) -> Any? {
 }
 
 // `unread` names the attributes the app has but didn't give in a form we can read, so a caller knows it can't tell.
+// `other` holds what an app gives where text belongs but in another form (a date), apart from the texts that name things.
 func copyMany(_ el: AXUIElement) -> [String: Any] {
   var out: [String: Any] = [:]
-  var unread: [String] = []
+  var unread: [String] = [], notGiven: [String] = []
+  var other: [String: Any] = [:]
   var vals: CFArray?
   guard AXUIElementCopyMultipleAttributeValues(el, readAttrs as CFArray, AXCopyMultipleAttributeOptions(rawValue: 0), &vals) == .success,
         let arr = vals as? [AnyObject] else { return ["unread": ["everything"]] }
@@ -81,20 +91,25 @@ func copyMany(_ el: AXUIElement) -> [String: Any] {
       case .axError:
         var e = AXError.success
         AXValueGetValue(ax, .axError, &e)
-        let empty = e == .failure && !(name == "AXValue" && holdsValue.contains(out["AXRole"] as? String ?? ""))
-        if !notThere.contains(e) && !empty { unread.append(name) }
+        let role = out["AXRole"] as? String
+        if notThere.contains(e) || !compared(name, role: role) { continue }
+        if e == .failure && quietFailure(name, role: role) { notGiven.append(name) } else { unread.append(name) }
         continue
       default: unread.append(name); continue
       }
     } else if CFGetTypeID(v) != CFNullGetTypeID() {
       out[name] = v
     }
-    if textAttrs.contains(name), let x = out[name] {
-      out[name] = readable(x)
-      if out[name] == nil { unread.append(name) }
+    if textAttrs.contains(name), let x = out[name], rawText(x) == nil {
+      let r = readable(x)
+      if let t = r as? String { other[name] = t }
+      if r == nil { unread.append(name) }
+      if r == nil || r is String { out[name] = nil }
     }
   }
   if !unread.isEmpty { out["unread"] = unread }
+  if !notGiven.isEmpty { out["not_given"] = notGiven }
+  if !other.isEmpty { out["other"] = other }
   return out
 }
 
@@ -145,21 +160,28 @@ func settable(_ el: AXUIElement, _ attr: String = "AXValue") -> Bool {
 func selection(_ el: AXUIElement, _ a: [String: Any], role: String, focused: Bool, unread: inout [String]) -> [String: Any]? {
   if role == "AXWebArea" {
     var range: CFTypeRef?, text: CFTypeRef?, box: CFTypeRef?
-    guard AXUIElementCopyAttributeValue(el, "AXSelectedTextMarkerRange" as CFString, &range) == .success, let r = range else { return nil }
+    let e = AXUIElementCopyAttributeValue(el, "AXSelectedTextMarkerRange" as CFString, &range)
+    guard e == .success, let r = range else {
+      if e != .success && !notThere.contains(e) { unread.append("AXSelectedText") }
+      return nil
+    }
     guard AXUIElementCopyParameterizedAttributeValue(el, "AXStringForTextMarkerRange" as CFString, r, &text) == .success, let t = text as? String else {
       unread.append("AXSelectedText")
       return nil
     }
     if t.isEmpty { return nil }
     var b = CGRect.zero
-    if AXUIElementCopyParameterizedAttributeValue(el, "AXBoundsForTextMarkerRange" as CFString, r, &box) == .success, let x = box, CFGetTypeID(x) == AXValueGetTypeID() { AXValueGetValue(x as! AXValue, .cgRect, &b) }
+    // without its place, the same words selected somewhere else would look like no change
+    if AXUIElementCopyParameterizedAttributeValue(el, "AXBoundsForTextMarkerRange" as CFString, r, &box) == .success, let x = box, CFGetTypeID(x) == AXValueGetTypeID() { AXValueGetValue(x as! AXValue, .cgRect, &b) } else { unread.append("AXSelectedText") }
     return ["chars": t.utf16.count, "hash": shortHash("\(b) \(t)")]
   }
   guard let r = a["AXSelectedTextRange"] as? CFRange, r.location >= 0, r.length >= 0, r.location < 1 << 48, r.length < 1 << 48 else { return nil }
   if r.length == 0 { return focused ? ["start": r.location, "end": r.location] : nil }
   var out: [String: Any] = ["start": r.location, "end": r.location + r.length]
   var v: CFTypeRef?
-  if AXUIElementCopyAttributeValue(el, "AXSelectedTextRanges" as CFString, &v) == .success, let all = v as? [AnyObject], all.count > 1 {
+  let e = AXUIElementCopyAttributeValue(el, "AXSelectedTextRanges" as CFString, &v)
+  if e != .success && !notThere.contains(e) { unread.append("AXSelectedText") }
+  if e == .success, let all = v as? [AnyObject], all.count > 1 {
     let parts = all.filter { CFGetTypeID($0) == AXValueGetTypeID() }.map { x -> String in var p = CFRange(); AXValueGetValue(x as! AXValue, .cfRange, &p); return "\(p.location)+\(p.length)" }
     out["parts"] = all.count
     out["hash"] = shortHash(parts.joined(separator: " "))
@@ -167,7 +189,9 @@ func selection(_ el: AXUIElement, _ a: [String: Any], role: String, focused: Boo
   return out
 }
 
-struct Budget { var nodes: Int; let deadline: Date; var truncated = false }
+// `picked`: what a list or table says is selected in it, for the elements that don't say so themselves. `focus`: the
+// element the app says has the keyboard focus, until the walk meets it.
+struct Budget { var nodes: Int; let deadline: Date; var truncated = false; var picked: Set<AXUIElement> = []; var focus: AXUIElement? = nil }
 
 // What makes a read fast (2026-11-08: Finder's Recents took 1.5 s for 1,200 nodes): tables and outlines give only
 // their visible rows (path segment "v<i>": an index into AXVisibleRows), anything clipped out of its scroll area is
@@ -193,21 +217,26 @@ func node(_ el: AXUIElement, path: String, depth: Int, maxDepth: Int, maxChildre
   if role == "AXSecureTextField" { n["secure"] = true }
   if let e = bool(a["AXEnabled"]) { n["enabled"] = e }
   if let f = bool(a["AXFocused"]), f { n["focused"] = true }
-  if let s = bool(a["AXSelected"]), s { n["selected"] = true }
+  if bool(a["AXSelected"]) == true || budget.picked.contains(el) { n["selected"] = true }
+  for k in ["AXSelectedChildren", "AXSelectedRows", "AXSelectedCells"] { if let p = a[k] as? [AXUIElement] { budget.picked.formUnion(p) } }
+  // said apart from `focused`, which decides what is listed: an app can name a focused element that doesn't say it is
+  if let f = budget.focus, CFEqual(f, el) { budget.focus = nil; if n["focused"] == nil { n["app_focus"] = true } }
+  if let o = a["other"] as? [String: Any], role != "AXSecureTextField", n["subrole"] as? String != "AXSecureTextField" { n["other"] = o }
   var unread = a["unread"] as? [String] ?? []
   if role != "AXSecureTextField", n["subrole"] as? String != "AXSecureTextField", let s = selection(el, a, role: role, focused: n["focused"] != nil, unread: &unread) { n["selection"] = s }
   // a value that is an element, such as the chosen tab: the child it is gets marked, and one deeper down is named
   let chosen = a["AXValue"].flatMap { CFGetTypeID($0 as AnyObject) == AXUIElementGetTypeID() ? ($0 as! AXUIElement) : nil }
   if let c = chosen, !(a["AXChildren"] as? [AXUIElement] ?? []).contains(where: { CFEqual($0, c) }) {
     let of = copyMany(c)
-    if let t = str(of["AXTitle"]) ?? str(of["AXDescription"]) { n["value"] = t } else { unread.append("AXValue") }
+    if let t = str(of["AXTitle"]) ?? str(of["AXDescription"]) { n["other"] = (n["other"] as? [String: Any] ?? [:]).merging(["AXValue": t]) { $1 } } else { unread.append("AXValue") }
   }
-  if !unread.isEmpty { n["unread"] = unread }
   var rect: CGRect? = nil
   if let p = a["AXPosition"] as? CGPoint, let s = a["AXSize"] as? CGSize {
     n["frame"] = [Int(p.x.rounded()), Int(p.y.rounded()), Int(s.width.rounded()), Int(s.height.rounded())]
     rect = CGRect(origin: p, size: s)
   }
+  if let g = a["not_given"] { n["not_given"] = g }
+  if !unread.isEmpty { n["unread"] = unread }
   if let r = rect, let c = clip, r.width > 0, r.height > 0, !r.intersects(c) {
     n["clipped"] = true
     return n
@@ -227,6 +256,8 @@ func node(_ el: AXUIElement, path: String, depth: Int, maxDepth: Int, maxChildre
       var v: CFTypeRef?
       if AXUIElementCopyAttributeValue(el, "AXVisibleRows" as CFString, &v) == .success, let rows = v as? [AXUIElement] {
         kids = rows; prefix = "v"
+        unread.removeAll { $0 == "AXChildren" } // its rows are what is read
+        n["unread"] = unread.isEmpty ? nil : unread
         var cnt: CFIndex = 0
         if AXUIElementGetAttributeValueCount(el, "AXRows" as CFString, &cnt) == .success { total = cnt }
       }
@@ -254,10 +285,13 @@ func appElement(_ pid: pid_t) -> AXUIElement {
   return app
 }
 
-func windows(of app: AXUIElement) -> [AXUIElement] {
+func windows(of app: AXUIElement) -> [AXUIElement] { listed(app, "AXWindows") ?? [] }
+
+// The elements an attribute lists; nil when the app has them but didn't give them.
+func listed(_ el: AXUIElement, _ attr: String) -> [AXUIElement]? {
   var v: CFTypeRef?
-  guard AXUIElementCopyAttributeValue(app, "AXWindows" as CFString, &v) == .success, let w = v as? [AXUIElement] else { return [] }
-  return w
+  let e = AXUIElementCopyAttributeValue(el, attr as CFString, &v)
+  return e == .success ? v as? [AXUIElement] ?? [] : notThere.contains(e) ? [] : nil
 }
 
 func child(_ el: AXUIElement, _ attr: String) -> AXUIElement? {
@@ -266,11 +300,12 @@ func child(_ el: AXUIElement, _ attr: String) -> AXUIElement? {
   return (x as! AXUIElement)
 }
 
-func children(_ el: AXUIElement) -> [AXUIElement] {
+func copyOne(_ el: AXUIElement, _ attr: String) -> Any? {
   var v: CFTypeRef?
-  guard AXUIElementCopyAttributeValue(el, "AXChildren" as CFString, &v) == .success, let k = v as? [AXUIElement] else { return [] }
-  return k
+  return AXUIElementCopyAttributeValue(el, attr as CFString, &v) == .success ? v : nil
 }
+
+func children(_ el: AXUIElement) -> [AXUIElement] { listed(el, "AXChildren") ?? [] }
 
 // "w0.3.5" → windows[0].children[3].children[5]; "m2.4" → menu bar item 2 → its menu → item 4 (and "m2.4.1" goes on
 // into item 4's submenu).
@@ -342,20 +377,22 @@ func menus(pid: pid_t, depth: Int) -> [[String: Any]] {
     return e == .success || notThere.contains(e) ? [] : [["p": "m", "title": "", "unread": true]]
   }
   var out: [[String: Any]] = []
-  for (i, item) in children(bar).enumerated() {
+  guard let tops = listed(bar, "AXChildren") else { return [["p": "m", "title": "", "unread": true]] }
+  for (i, item) in tops.enumerated() {
     let a = copyMany(item)
     if unreadMenu(a) { out.append(["p": "m\(i)", "title": str(a["AXTitle"]) ?? "", "unread": true]); continue }
     guard let t = str(a["AXTitle"]) else { continue }
     var m: [String: Any] = ["p": "m\(i)", "title": t]
-    if depth > 0, let menu = children(item).first {
+    if depth > 0, let menu = (a["AXChildren"] as? [AXUIElement])?.first {
       var items: [[String: Any]] = []
-      for (j, mi) in children(menu).enumerated() {
+      guard let all = listed(menu, "AXChildren") else { m["unread"] = true; out.append(m); continue }
+      for (j, mi) in all.enumerated() {
         let b = copyMany(mi)
         if unreadMenu(b) { items.append(["p": "m\(i).\(j)", "title": "", "unread": true]); continue }
         guard let mt = str(b["AXTitle"]) else { continue }
         var x: [String: Any] = ["p": "m\(i).\(j)", "title": mt]
         if let e = bool(b["AXEnabled"]) { x["enabled"] = e }
-        if !children(mi).isEmpty { x["submenu"] = true }
+        if !(b["AXChildren"] as? [AXUIElement] ?? []).isEmpty { x["submenu"] = true }
         items.append(x)
       }
       m["items"] = items
@@ -462,8 +499,8 @@ func frontPid() -> pid_t? {
   return nil
 }
 
-func windowList() -> [[String: Any]] {
-  guard let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else { return [] }
+func windowList() -> [[String: Any]]? {
+  guard let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else { return nil }
   return info.compactMap { w in
     let b = w[kCGWindowBounds as String] as? [String: Any] ?? [:]
     let layer = w[kCGWindowLayer as String] as? Int ?? 0
@@ -557,7 +594,8 @@ func handle(_ r: [String: Any]) -> [String: Any] {
   case "front":
     return ["ok": true, "front": NSWorkspace.shared.frontmostApplication.map(appInfo) ?? NSNull()]
   case "windows":
-    return ["ok": true, "windows": windowList()]
+    guard let all = windowList() else { return ["ok": true, "windows": [], "unread": true] }
+    return ["ok": true, "windows": all]
   case "appwindows":
     // One app's windows as the restart tool needs them back: title, frame in screen points, full screen, minimized.
     guard let pid = r["pid"] as? Int else { return ["ok": false, "error": "no-app"] }
@@ -588,29 +626,57 @@ func handle(_ r: [String: Any]) -> [String: Any] {
     var budget = Budget(nodes: r["maxNodes"] as? Int ?? 2500, deadline: Date().addingTimeInterval((r["budgetMs"] as? Double ?? 1500) / 1000))
     let t0 = Date()
     var ws: [[String: Any]] = []
-    let all = windows(of: app)
+    let given = listed(app, "AXWindows")
+    let all = given ?? []
+    var fv: CFTypeRef?
+    let fe = AXUIElementCopyAttributeValue(app, "AXFocusedUIElement" as CFString, &fv)
+    let focus = fe == .success && fv != nil && CFGetTypeID(fv!) == AXUIElementGetTypeID() ? (fv as! AXUIElement) : nil
+    budget.focus = focus
     for (i, w) in all.enumerated() {
       // the front window in full; the others only their own controls (title, close), so a busy app stays fast
       ws.append(node(w, path: "w\(i)", depth: 0, maxDepth: i == 0 || r["allWindows"] as? Bool == true ? maxDepth : 1, maxChildren: maxChildren, budget: &budget))
+      if bool(copyOne(w, "AXMinimized")) == true { ws[i]["minimized"] = true }
       if budget.nodes <= 0 { budget.truncated = true; break }
     }
     var focusedPath: String? = nil
-    if let f = child(app, "AXFocusedUIElement"), let fr = try? role(f) { focusedPath = fr }
+    if let f = focus, let fr = try? role(f) { focusedPath = fr }
     var o: [String: Any] = ["ok": true, "pid": Int(pid), "windows": ws, "whole_text": true, "truncated": budget.truncated, "ms": Int(Date().timeIntervalSince(t0) * 1000)]
     if let f = focusedPath { o["focused_role"] = f }
     o["all_values"] = true // `unread` and `selection` are on every element that has them
+    var missed: [String] = []
+    if given == nil { missed.append("the app's windows") }
+    if fe != .success && !notThere.contains(fe) { missed.append("what has the keyboard focus") }
+    if !missed.isEmpty { o["unread"] = missed }
+    // the focus is on something the walk didn't meet: outside the part in view, or drawn by another process
+    if let f = budget.focus {
+      let a = copyMany(f)
+      let at = (a["AXPosition"] as? CGPoint).map { "\($0.x) \($0.y)" } ?? ""
+      o["focus_outside"] = shortHash("\(focusedPath ?? "") \(rawText(a["AXTitle"]) ?? "") \(rawText(a["AXDescription"]) ?? "") \(at)")
+    }
+    if NSRunningApplication(processIdentifier: pid)?.isHidden == true { o["hidden"] = true }
     if r["menus"] as? Bool == true { o["menus"] = menus(pid: pid, depth: r["menuDepth"] as? Int ?? 1) }
     return o
   case "extras":
     // The status items of a menu-bar app, and the menu each opens when it is open: { p, title, desc, items }.
     guard let pid = r["pid"] as? Int else { return ["ok": false, "error": "no-app"] }
-    guard let bar = child(appElement(pid_t(pid)), "AXExtrasMenuBar") else { return ["ok": true, "extras": []] }
+    let app = appElement(pid_t(pid))
+    var bv: CFTypeRef?
+    let be = AXUIElementCopyAttributeValue(app, "AXExtrasMenuBar" as CFString, &bv)
+    if be != .success && !notThere.contains(be) { return ["ok": true, "extras": [], "unread": true] }
+    guard let bar = child(app, "AXExtrasMenuBar") else { return ["ok": true, "extras": []] }
+    guard let items = listed(bar, "AXChildren") else { return ["ok": true, "extras": [], "unread": true] }
     var out: [[String: Any]] = []
-    for (i, item) in children(bar).enumerated() {
+    for (i, item) in items.enumerated() {
       let a = copyMany(item)
       var x: [String: Any] = ["p": "x\(i)"]
       putText(&x, "title", a["AXTitle"])
       putText(&x, "desc", a["AXDescription"])
+      putText(&x, "value", a["AXValue"])
+      putText(&x, "help", a["AXHelp"])
+      if bool(a["AXEnabled"]) == false { x["enabled"] = false }
+      if bool(a["AXSelected"]) == true { x["selected"] = true }
+      if let o = a["other"] { x["other"] = o }
+      if let g = a["not_given"] { x["not_given"] = g }
       if let p = a["AXPosition"] as? CGPoint, let z = a["AXSize"] as? CGSize { x["frame"] = [Int(p.x.rounded()), Int(p.y.rounded()), Int(z.width.rounded()), Int(z.height.rounded())] }
       if let u = a["unread"] { x["unread"] = u }
       out.append(x)
