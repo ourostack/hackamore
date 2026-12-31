@@ -803,6 +803,14 @@ test('--diff: what an app failed to give is said, and what it always holds back 
   const { diff } = U.screenChanges(quiet, quiet);
   assert.deepEqual([diff.same, diff.not_given, diff.unsure], [true, ['description of image'], undefined]);
   assert.match(D.replyText({ diff }), /the screen is the same \(the app doesn't give: description of image\)/);
+  // Finder's folders and Calendar's month never say what can be done to them
+  const card = (over, title = 'Books') => noteWindow('x', { more: [{ p: 'w0.1', role: 'AXGroup', title, frame: [0, 0, 40, 20], ...over }] });
+  const mute = await read(card({ not_given: ['AXActions'] }));
+  const folder = U.screenChanges(mute, mute).diff;
+  assert.deepEqual([folder.same, folder.not_given, folder.unsure], [true, ['actions of group'], undefined]);
+  for (const over of [{ selected: true }, { enabled: false }, { frame: [9, 0, 40, 20] }]) assert.equal(U.screenChanges(mute, await read(card({ not_given: ['AXActions'], ...over }))).diff.same, undefined, JSON.stringify(over));
+  const pressable = U.screenChanges(await read(card({ actions: ['AXPress'] })), mute).diff;
+  assert.deepEqual([pressable.same, pressable.del, pressable.not_found], [undefined, undefined, ['group[Books]']], 'still there, only its actions went unsaid');
   for (const [op, reply] of [['windows', { ok: false, error: 'engine-timeout' }], ['windows', { ok: true, windows: [], unread: true }], ['front', { ok: false, error: 'engine-timeout' }]]) {
     const a = await read(noteWindow('x'), { [op]: reply });
     assert.equal(U.screenChanges(a, a).diff.same, undefined, `${op} gave no answer`);

@@ -362,7 +362,7 @@ const inOrder = (o) => Object.fromEntries(Object.entries(o).sort(([x], [y]) => (
 
 // What an element that isn't listed is: a change in one of these is a change on the screen, shown or not.
 const stateOf = (n, framed = true) => ({ ...(framed && n.frame ? { frame: n.frame } : {}), ...(n.enabled === false ? { enabled: false } : {}), ...(n.focused ? { focused: true } : {}), ...(n.selected ? { selected: true } : {}), ...(n.rows ? { rows: n.rows } : {}) });
-const ATTR_NAMES = { AXDescription: 'description', AXValue: 'value' };
+const ATTR_NAMES = { AXDescription: 'description', AXValue: 'value', AXActions: 'actions' };
 
 // What the engine didn't get from an element (`unread`), or had no time to ask about again (`unchecked`).
 const missedOf = (n) => new Set([...(n.unread || []), ...(n.unchecked || [])]);
@@ -428,6 +428,8 @@ export function prune(windows, { pid = 0, max = MAX_ELEMENTS, scope = '', whole 
       if (missedAny(missed, PLACING) || (unnamed && LANDMARK.has(role))) mayMiss.add('*');
       else if (unnamed) mayMiss.add(role);
     }
+    // without its actions, something that can be pressed may not be listed, though it is still there
+    if ((n.not_given || []).includes('AXActions')) { missed.add('AXActions'); if (visible && !keep) mayMiss.add(role); }
     if (keep && nameless(n) && (pressy || !SCROLLERS.has(role))) { unread.push(`${mySeg} (its name)`); mayMiss.add(role); }
     if (visible) for (const a of n.not_given || []) notGiven.add(`${ATTR_NAMES[a] || a} of ${role}`);
     // what the app gives in another form than text (a date), and the focus when only the app says where it is
@@ -482,7 +484,7 @@ export function prune(windows, { pid = 0, max = MAX_ELEMENTS, scope = '', whole 
       }
       const said = [...rest, ...extra().filter(([k]) => !date || k !== 'app_focus'), ...(n.selection ? [['selection', inOrder(n.selection)]] : [])];
       // macOS adds an empty group inside a title bar button once something has read the window: no change in the app
-      const empty = inControl && !said.length && !missed.size && !Object.keys(stateOf(n, false)).length;
+      const empty = inControl && !said.length && !missedOf(n).size && !Object.keys(stateOf(n, false)).length;
       if (!empty) leaveOut(role, [...said, ...(date ? [] : [['state', stateOf(n, !front)]])]);
     }
     // Landmarks name the path; unnamed plain containers don't, so a ref doesn't change when a group is added.
@@ -774,7 +776,11 @@ export function screenChanges(held, next) {
   }
   // a date field that lost the focus is no longer an element, but it is still there
   if (d.del) { d.del = d.del.filter((ref) => !(next.state?.dates || []).some((x) => ref.split(' > ').at(-1).replace(/#\d+$/, '') === seg('datetimearea', x.label))); if (!d.del.length) delete d.del; }
-  const lost = (d.del || []).filter((ref) => mayBeThere(roleIn(ref)));
+  let lost = (d.del || []).filter((ref) => mayBeThere(roleIn(ref)));
+  // an unnamed container that is listed in one read only is in the refs of what it holds, so those may only be renamed
+  const listed = new Set((held.state?.elements || []).map((e) => e.ref));
+  const fresh = (d.put || []).map((e) => e.ref).filter((ref) => !listed.has(ref) && mayBeThere(roleIn(ref)));
+  if ([...lost, ...fresh].some((ref) => !ref.split(' > ').at(-1).includes('['))) lost = [...(d.del || [])];
   if (lost.length) { d.del = d.del.filter((ref) => !lost.includes(ref)); if (!d.del.length) delete d.del; }
   if (lost.length || missable.has('*')) for (const k of ['order', 'actions_put', 'actions_order']) delete d[k];
   drop('state', 'dates');

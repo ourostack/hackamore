@@ -180,12 +180,12 @@ func putText(_ n: inout [String: Any], _ key: String, _ v: Any?, max: Int = 200,
 
 func bool(_ v: Any?) -> Bool? { (v as? NSNumber).map { $0.boolValue } }
 
-// nil: the element didn't say what it can do.
-func actions(_ el: AXUIElement) -> [String]? {
+// `failed` is set when the element didn't say what it can do.
+func actions(_ el: AXUIElement) -> (names: [String], failed: AXError?) {
   var names: CFArray?
   let e = AXUIElementCopyActionNames(el, &names)
-  guard e == .success, let a = names as? [String] else { return e == .success || notThere.contains(e) || e == .actionUnsupported ? [] : nil }
-  return a.filter { !$0.hasPrefix("AXScrollTo") && $0 != "AXShowDefaultUI" && $0 != "AXShowAlternateUI" }
+  guard e == .success, let a = names as? [String] else { return ([], e == .success || notThere.contains(e) || e == .actionUnsupported ? nil : e) }
+  return (a.filter { !$0.hasPrefix("AXScrollTo") && $0 != "AXShowDefaultUI" && $0 != "AXShowAlternateUI" }, nil)
 }
 
 func settable(_ el: AXUIElement, _ attr: String = "AXValue") -> Bool {
@@ -281,7 +281,11 @@ func node(_ el: AXUIElement, path: String, depth: Int, maxDepth: Int, maxChildre
     return n
   }
   if !noActions.contains(role) {
-    if let acts = actions(el) { if !acts.isEmpty { n["actions"] = acts } } else { unread.append("AXActions"); n["unread"] = unread }
+    let acts = actions(el)
+    if !acts.names.isEmpty { n["actions"] = acts.names }
+    // Finder's folders and Calendar's month fail this every time with nothing wrong (macOS 26), and `same` doesn't cover
+    // what can be done to an element, so only an app that didn't answer leaves the read in doubt.
+    if acts.failed == .cannotComplete { unread.append("AXActions"); n["unread"] = unread } else if acts.failed != nil { n["not_given"] = (n["not_given"] as? [String] ?? []) + ["AXActions"] }
   }
   if ["AXTextField", "AXTextArea", "AXComboBox", "AXSearchField", "AXSlider", "AXCheckBox", "AXSecureTextField"].contains(role) || n["subrole"] as? String == "AXSearchField" {
     if settable(el) { n["settable"] = true }
