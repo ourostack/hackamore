@@ -364,14 +364,40 @@ const inOrder = (o) => Object.fromEntries(Object.entries(o).sort(([x], [y]) => (
 const stateOf = (n, framed = true) => ({ ...(framed && n.frame ? { frame: n.frame } : {}), ...(n.enabled === false ? { enabled: false } : {}), ...(n.focused ? { focused: true } : {}), ...(n.selected ? { selected: true } : {}), ...(n.rows ? { rows: n.rows } : {}) });
 const ATTR_NAMES = { AXDescription: 'description', AXValue: 'value' };
 
+// What the engine didn't get from an element (`unread`), or had no time to ask about again (`unchecked`).
+const missedOf = (n) => new Set([...(n.unread || []), ...(n.unchecked || [])]);
+const missedAny = (missed, names) => missed.has('everything') || names.some((a) => missed.has(a));
+// These decide whether an element is there and what is in it.
+const PLACING = ['AXRole', 'AXSubrole', 'AXChildren', 'AXVisibleRows', 'AXPosition', 'AXSize', 'AXActions', 'AXFocused'];
+// True when a text that comes before the one naming the element (labelOf) is missing, so it may carry another name than its own.
+function nameMissed(n, missed) {
+  if (CTRL_SUB[n.subrole]) return false;
+  const r = roleOf(n), isText = TEXTY.has(r) && !EDITABLE.has(r);
+  for (const [a, k] of [['AXTitle', 'title'], ['AXDescription', 'desc'], ...(isText ? [['AXValue', 'value']] : []), ['AXPlaceholderValue', 'placeholder'], ['AXHelp', 'help']]) {
+    if (missedAny(missed, [a])) return true;
+    if (clean(n[k])) return false;
+  }
+  return false;
+}
+// A state that is a bare number, true or false doesn't tell one control from another.
+const tells = (v) => clean(v) != null && !/^(true|false|[\d.,%-]+)$/i.test(clean(v));
+// A control whose description the app fails to give, with nothing else that says what it is: "Mute" could have become "Unmute".
+const nameless = (n) => (n.not_given || []).includes('AXDescription') && !CTRL_SUB[n.subrole] && !EDITABLE.has(roleOf(n)) && !clean(n.title) && !tells(n.value) && !clean(n.placeholder) && !clean(n.help) && !textOf(n);
+// The parts of a listed element that went unread, by the names it has here. A caller must not act on those.
+const PARTS = [['enabled', ['AXEnabled']], ['value', ['AXValue']], ['selected', ['AXSelected']], ['focused', ['AXFocused']], ['frame', ['AXPosition', 'AXSize']], ['actions', ['AXActions']]];
+const partsMissed = (n, missed) => [...(nameMissed(n, missed) || nameless(n) ? ['name'] : []), ...PARTS.filter(([, names]) => missedAny(missed, names)).map(([part]) => part)];
+// Which keys of an element each of those parts decides.
+const PART_KEYS = { value: ['value', 'whole_text'], frame: ['frame', 'can'], actions: ['actions', 'can'] };
+
 // Raw engine windows (+ optional alert windows) → the screen's elements, each { i, ref, role, label, ... } plus a
 // hidden `at` ({ pid, p }) that only the Mac running the engine uses. Pure, so tests drive it with fixtures. `unshown`
-// lists what is on the screen but not in the elements, `unread` what holds something the engine couldn't read; `whole: false`
+// lists what is on the screen but not in the elements, `unread` what holds something the engine couldn't read, `mayMiss` the
+// roles that could be here without being listed under their own name ('*': any); `whole: false`
 // says the engine is too old to know a text's length. `dates`: date fields that aren't elements. They are kept apart
 // because an element more would rename and renumber the ones saved journeys name. `notGiven`: what the app holds back
 // even when nothing is wrong ("description of image").
 export function prune(windows, { pid = 0, max = MAX_ELEMENTS, scope = '', whole = true } = {}) {
-  const out = [], unshown = [], unread = [], dates = [], notGiven = new Set(), nth = new Map();
+  const out = [], unshown = [], unread = [], dates = [], notGiven = new Set(), mayMiss = new Set(), nth = new Map();
   // named by what it is, not by its path or place, so a new window title or element isn't a change here
   const leaveOut = (name, rest) => { const n = (nth.get(name) || 0) + 1; nth.set(name, n); if (rest.length) unshown.push([name, n, ...rest]); };
   // `bare`: inside something of no size. What is visible there isn't listed, only compared.
@@ -395,6 +421,13 @@ export function prune(windows, { pid = 0, max = MAX_ELEMENTS, scope = '', whole 
     const full = [...trail, mySeg];
     const secret = n.secure || n.subrole === SEALED;
     if (visible && (n.unread || (secret && !keep))) unread.push(mySeg);
+    const missed = missedOf(n);
+    if (visible && missed.size) {
+      const unnamed = nameMissed(n, missed);
+      if (missedAny(missed, PLACING) || (unnamed && LANDMARK.has(role))) mayMiss.add('*');
+      else if (unnamed) mayMiss.add(role);
+    }
+    if (keep && nameless(n) && (pressy || !SCROLLERS.has(role))) { unread.push(`${mySeg} (its name)`); mayMiss.add(role); }
     if (visible) for (const a of n.not_given || []) notGiven.add(`${ATTR_NAMES[a] || a} of ${role}`);
     // what the app gives in another form than text (a date), and the focus when only the app says where it is
     const other = secret ? {} : { ...(n.other || {}) };
@@ -431,23 +464,24 @@ export function prune(windows, { pid = 0, max = MAX_ELEMENTS, scope = '', whole 
       if (n.rows) e.rows = n.rows; // a table or outline shows only its visible rows: scroll it for the rest
       if (more.length) e.actions = more;
       if (n.subrole === SEALED && role !== 'securetextfield') e.unread = true; // a password field AppKit calls a text field
+      else { const parts = partsMissed(n, missed); if (parts.length) e.unread = parts; }
       const hidden = hiddenText(n, e, { parentLabel, chars: whole });
       if (hidden.whole) e.whole_text = hidden.whole;
       leaveOut(mySeg, [...hidden.rest, ...extra()]);
       out.push(e);
     } else if (visible) {
       const front = n === windows[0] && !scope; // its title and frame are the screen's `window`
-      const date = role === 'datetimearea' && !secret ? other.AXValue ?? rawText(n, 'value') : null;
-      if (date != null) {
-        const d = { label: label || null, value: clean(date, 120), ...stateOf(n) };
-        dates.push(d);
-        if (d.value === other.AXValue) delete other.AXValue;
+      const date = role === 'datetimearea' && !secret ? { role, label: label || null, value: clean(other.AXValue ?? rawText(n, 'value'), 120) } : null;
+      const { rest, whole: cut } = hiddenText(n, date, { parentLabel, skipTitle: front && !n.whole?.title, chars: whole });
+      if (date) {
+        if (date.value === other.AXValue) delete other.AXValue;
+        const parts = partsMissed(n, missed);
+        dates.push({ label: date.label, value: date.value, ...stateOf(n), ...(n.app_focus ? { focused: true } : {}), ...(cut ? { whole_text: cut } : {}), ...(parts.length ? { unread: parts } : {}) });
       }
-      const { rest } = hiddenText(n, null, { parentLabel, skipTitle: front && !n.whole?.title });
-      const said = [...rest, ...extra(), ...(n.selection ? [['selection', inOrder(n.selection)]] : [])];
+      const said = [...rest, ...extra().filter(([k]) => !date || k !== 'app_focus'), ...(n.selection ? [['selection', inOrder(n.selection)]] : [])];
       // macOS adds an empty group inside a title bar button once something has read the window: no change in the app
-      const empty = inControl && !said.length && !n.unread && !Object.keys(stateOf(n, false)).length;
-      if (!empty) leaveOut(role, [...said, ['state', stateOf(n, !front)]]);
+      const empty = inControl && !said.length && !missed.size && !Object.keys(stateOf(n, false)).length;
+      if (!empty) leaveOut(role, [...said, ...(date ? [] : [['state', stateOf(n, !front)]])]);
     }
     // Landmarks name the path; unnamed plain containers don't, so a ref doesn't change when a group is added.
     const landmark = isWindow || (LANDMARK.has(role) && (!NAMED_LANDMARK.has(role) || label));
@@ -478,8 +512,8 @@ export function prune(windows, { pid = 0, max = MAX_ELEMENTS, scope = '', whole 
   const kept = out.slice(0, max);
   kept.forEach((e, i) => { e.i = i; });
   const past = out.slice(max);
-  unread.push(...past.filter((e) => e.unread || e.role === 'securetextfield').map((e) => e.ref));
-  return { elements: kept, dropped: past.length, unshown: [...unshown, ...past.map(publicEl)], unread, dates, notGiven: [...notGiven] };
+  unread.push(...past.filter((e) => e.unread === true || e.role === 'securetextfield').map((e) => e.ref));
+  return { elements: kept, dropped: past.length, unshown: [...unshown, ...past.map(publicEl)], unread, dates, notGiven: [...notGiven], mayMiss: [...mayMiss] };
 }
 
 // The element an input names: "#12", an exact ref, or (replays) a unique suffix match on the full path.
@@ -508,7 +542,9 @@ const obj = (properties = {}, required = []) => ({ type: 'object', properties, r
 export const KEY_PATTERN = '^((cmd|command|shift|alt|option|opt|ctrl|control|fn)\\+)*([a-z0-9]|return|enter|tab|space|delete|backspace|escape|esc|forwarddelete|home|end|pageup|pagedown|left|right|up|down|f[1-9]|f1[0-2]|[-=\\[\\];\',./`\\\\])$';
 const publicEl = ({ at: _a, full: _f, flat: _l, ...e }) => e;
 
-export function uiScreen({ host, layer = 'ax', front = null, target = null, window = null, alerts = [], elements = [], dropped = 0, menus = [], apps = [], installed = [], gate = null, ax = null, prot = null, secrets = [], truncated = false, ms = null, errors = [], now = Date.now(), note = null, accessory = [], unshown = null, unread = [], cutShort = false, menusRead = true, dates = [], notGiven = [], hidden = false }) {
+const firstFew = (all) => (all.length > 5 ? [...all.slice(0, 5), `${all.length - 5} more`] : all);
+
+export function uiScreen({ host, layer = 'ax', front = null, target = null, window = null, alerts = [], elements = [], dropped = 0, menus = [], apps = [], installed = [], gate = null, ax = null, prot = null, secrets = [], truncated = false, ms = null, errors = [], now = Date.now(), note = null, accessory = [], unshown = null, unread = [], cutShort = false, menusRead = true, dates = [], notGiven = [], hidden = false, slow = false, mayMiss = [] }) {
   const pub = elements.map(publicEl);
   const refsWith = (c) => elements.filter((e) => (e.can || []).includes(c)).map((e) => e.ref);
   const idx = (c) => elements.filter((e) => (e.can || []).includes(c)).map((e) => `#${e.i}`);
@@ -570,7 +606,7 @@ export function uiScreen({ host, layer = 'ax', front = null, target = null, wind
     path: ['mac', host, ...(appName ? [appName] : []), ...(winTitle ? [winTitle] : [])],
     state,
     // person is context, not state: its idle seconds tick, and state changes only when the screen does
-    context: { as_of: new Date(now).toISOString(), ms, person: gate ? { active: !gate.open, idle_s: gate.idle ?? null, why: gate.why } : null, truncated: truncated || dropped > 0 || undefined, dropped: dropped || undefined, ...(cutShort ? { cut_short: true } : {}), ...(unread.length ? { unread: [...new Set(unread)].slice(0, 5) } : {}), ...(notGiven.length ? { not_given: [...new Set(notGiven)].sort() } : {}), ...(menusRead ? {} : { menus_read: false }), front: front ? front.name : null, running: apps.map((a) => a.name), errors },
+    context: { as_of: new Date(now).toISOString(), ms, person: gate ? { active: !gate.open, idle_s: gate.idle ?? null, why: gate.why } : null, truncated: truncated || dropped > 0 || undefined, dropped: dropped || undefined, ...(cutShort ? { cut_short: true } : {}), ...(slow ? { too_slow: true } : {}), ...(unread.length ? { unread: firstFew([...new Set(unread)]) } : {}), ...(mayMiss.length ? { may_miss: [...new Set(mayMiss)].sort() } : {}), ...(notGiven.length ? { not_given: [...new Set(notGiven)].sort() } : {}), ...(menusRead ? {} : { menus_read: false }), front: front ? front.name : null, running: apps.map((a) => a.name), errors },
     actions,
   };
 }
@@ -661,27 +697,59 @@ export function applyDiff(prev, d) {
   return { focus: d.focus ?? prev.focus, path: d.path ?? prev.path, state, context: d.context ?? prev.context, actions, rev: d.rev };
 }
 
+const MENUS_SLOW = 'menus: the app was too slow to check every item';
 // Why a change could be there without this screen showing it, or null when nothing on it goes unread.
 function unreadPart(view) {
   const s = view.state || {};
   if (s.layer === 'none') return "this Mac's screen can't be read";
   if (s.layer === 'ax' && s.protected?.read === false) return `${s.app?.name || 'this app'} is protected, so it isn't read`;
-  if ((view.context?.errors || []).some((e) => /^(tree|front|windows|apps):/.test(e))) return "the app or this Mac didn't answer in time";
-  if ((view.context?.errors || []).some((e) => /^menus:/.test(e))) return 'not every menu item could be read';
-  if (view.context?.cut_short) return 'the window holds more than one read covers';
+  const c = view.context || {}, errors = c.errors || [];
+  if (errors.some((e) => /^(tree|front|windows|apps|extras):/.test(e))) return "the app or this Mac didn't answer in time";
+  const menus = errors.find((e) => /^menus:/.test(e));
+  if (menus) return menus === MENUS_SLOW ? 'the app was too slow to check every menu item' : 'not every menu item could be read';
+  if (c.cut_short) return 'the window holds more than one read covers, or the app was too slow to read all of it';
+  if (c.unread?.length) return `the app didn't give everything in a form this read can take: ${c.unread.join(', ')}`;
+  if (c.too_slow) return 'the app was too slow to check every answer it left empty';
   if ((s.alerts || []).some((a) => a.text === undefined)) return "a system alert is up, and its text isn't read";
-  if (view.context?.unread?.length) return `the app didn't give everything in a form this read can take: ${view.context.unread.join(', ')}`;
-  if ((s.elements || []).some((e) => e.role === 'securetextfield' || e.unread)) return 'what a password field holds is never read';
+  if ((s.elements || []).some((e) => e.role === 'securetextfield' || e.unread === true)) return 'what a password field holds is never read';
   if (s.layer === 'ax' && s.window && !(s.elements || []).length) return 'this window gives no elements to read';
   if (!s.unshown_text) return 'this read came from an older hackamore that leaves things out without saying so, such as dates and selected text (update it there: hackamore agent install)';
   return null;
 }
 const menuItemsOf = (v) => (v.actions || []).find((a) => a.name === 'menu')?.input?.properties?.item?.enum || [];
 
+// Whether two reads of one element differ in what both of them got.
+function differs(a, b) {
+  const skip = new Set(['i', 'unread', ...[a, b].flatMap((e) => (Array.isArray(e.unread) ? e.unread : [])).flatMap((k) => PART_KEYS[k] || [k])]);
+  const known = (e) => Object.entries(e).filter(([k]) => !skip.has(k)).sort(([x], [y]) => (x < y ? -1 : 1));
+  return !eq(known(a), known(b)) || (a.unread === true) !== (b.unread === true);
+}
+
+// Date fields have no ref, so they are matched here: first the ones that are just as they were, then the ones that only
+// moved, then by name in order. `changed` are new or different, `gone` had no match.
+export function dateChanges(was = [], now = []) {
+  const old = [...was], left = [...now], changed = new Set();
+  const take = (alike, isChange) => {
+    for (const d of [...left]) {
+      const k = old.findIndex((o) => alike(o, d));
+      if (k < 0) continue;
+      if (isChange(old[k], d)) changed.add(d);
+      old.splice(k, 1);
+      left.splice(left.indexOf(d), 1);
+    }
+  };
+  const still = ({ frame: _f, ...d }) => d;
+  take(eq, () => false);
+  take((o, d) => eq(still(o), still(d)), differs);
+  take((o, d) => o.label === d.label, differs);
+  return { changed: now.filter((d) => changed.has(d) || left.includes(d)), gone: old };
+}
+
 // What `--diff` prints: `held` is the last screen this caller read, `next` the screen now, both packed. Each command is
 // its own process, so the comparison is made here, against the screen kept on disk, and never needs the Mac to
 // remember an earlier one. Context that ticks on every read (as_of, ms, the person's idle seconds) is left out.
 // `same` is said only when nothing differs and both reads could have told. `unsure` says what they couldn't tell.
+// What went unread is never told as a change: an element that isn't listed now may still be there (`not_found`).
 export function screenChanges(held, next) {
   if (!held?.rev || !next?.rev) return { why: 'no earlier screen was read here' };
   const what = (v) => (v.state?.layer === 'none' ? 'one that could not be read' : `${v.state?.app?.name || 'no app'}${v.state?.layer === 'pixels' ? ' (pixels)' : ''}`);
@@ -694,8 +762,29 @@ export function screenChanges(held, next) {
   const was = menuItemsOf(held), now = menuItemsOf(next);
   const named = (v) => (v.actions || []).map((a) => a.name).filter((n) => n !== 'menu');
   drop('state', 'menus');
-  if (d.state?.dates) { const old = held.state.dates || [], changed = d.state.dates.filter((x) => !old.some((y) => eq(x, y))); if (changed.length) d.state.dates = changed; }
-  if (d.state_del) { d.state_del = d.state_del.filter((k) => k !== 'menus' && k !== 'unshown_text'); if (!d.state_del.length) delete d.state_del; }
+  const missable = new Set([held, next].flatMap((v) => v.context?.may_miss || []));
+  const mayBeThere = (role) => missable.has('*') || missable.has(role);
+  const roleIn = (ref) => ref.split(' > ').at(-1).split(/[[#]/)[0];
+  if (d.put) {
+    const was = new Map((held.state?.elements || []).map((e) => [e.ref, e]));
+    d.put = d.put.filter((e) => !was.has(e.ref) || differs(was.get(e.ref), e));
+    if (!d.put.length) delete d.put;
+  }
+  const lost = (d.del || []).filter((ref) => mayBeThere(roleIn(ref)));
+  if (lost.length) { d.del = d.del.filter((ref) => !lost.includes(ref)); if (!d.del.length) delete d.del; }
+  if (lost.length || missable.has('*')) for (const k of ['order', 'actions_put', 'actions_order']) delete d[k];
+  drop('state', 'dates');
+  const dates = dateChanges(held.state?.dates, next.state?.dates);
+  if (dates.changed.length) d.state = { ...d.state, dates: dates.changed };
+  if (dates.gone.length) { if (mayBeThere('datetimearea')) lost.push(...dates.gone.map((x) => seg('date', x.label))); else d.dates_gone = dates.gone.map(({ label, value }) => ({ label, value })); }
+  if (lost.length) d.not_found = lost;
+  // a window, alert or app list one of the reads didn't get is no change either
+  const failed = (v, what) => (v.context?.errors || []).some((e) => e.startsWith(`${what}:`));
+  const noAnswer = (what) => failed(held, what) || failed(next, what);
+  const untitled = (v) => (v.context?.may_miss || []).includes('*') && !v.state?.window?.title;
+  if (untitled(held) !== untitled(next)) { delete d.focus; delete d.path; drop('state', 'window'); }
+  if (noAnswer('windows')) { drop('state', 'alerts'); drop('state', 'accessory'); if (d.state_del) d.state_del = d.state_del.filter((k) => k !== 'accessory'); }
+  if (d.state_del) { d.state_del = d.state_del.filter((k) => !['menus', 'unshown_text', 'dates'].includes(k)); if (!d.state_del.length) delete d.state_del; }
   if (d.actions_put) { d.actions_put = d.actions_put.filter((a) => a.name !== 'menu'); if (!d.actions_put.length) delete d.actions_put; }
   if (eq(named(held), named(next))) delete d.actions_order;
   if (!noMenus && !eq(was, now)) {
@@ -705,13 +794,16 @@ export function screenChanges(held, next) {
 
   const hashes = [held, next].map((v) => v.state?.unshown_text);
   drop('state', 'unshown_text');
-  if (hashes[0] && hashes[1] && hashes[0] !== hashes[1]) d.unshown = next.state.layer === 'pixels' ? `text this screen leaves out changed: too faint to be sure of, or past the first ${MAX_ELEMENTS}` : `something this screen leaves out changed: a tooltip, a progress or scroll bar, the name, place or state (selected, turned off) of something that isn't listed, or an element past the first ${MAX_ELEMENTS}`;
+  if (hashes[0] && hashes[1] && hashes[0] !== hashes[1]) d.unshown = missable.size || [held, next].some((v) => v.context?.unread || v.context?.too_slow) ? 'something this screen leaves out changed, or went unread in one of the reads' : next.state.layer === 'pixels' ? `text this screen leaves out changed: too faint to be sure of, or past the first ${MAX_ELEMENTS}` : `something this screen leaves out changed: a tooltip, a progress or scroll bar, the name, place or state (selected, turned off) of something that isn't listed, or an element past the first ${MAX_ELEMENTS}`;
 
-  const { as_of: _a, ms: _m, person: pp, cut_short: _s, unread: _v, not_given: ng1 = [], menus_read: _r, ...before } = held.context || {};
-  const { as_of: _b, ms: _n, person: np, cut_short: _t, unread: _w, not_given: ng2 = [], menus_read: _u, ...after } = next.context || {};
+  const { as_of: _a, ms: _m, person: pp, cut_short: _s, unread: _v, too_slow: _x, may_miss: _y, not_given: ng1 = [], menus_read: _r, ...before } = held.context || {};
+  const { as_of: _b, ms: _n, person: np, cut_short: _t, unread: _w, too_slow: _z, may_miss: _q, not_given: ng2 = [], menus_read: _u, ...after } = next.context || {};
   const context = {};
   if (pp?.active !== np?.active) context.person = np ?? null;
   for (const k of new Set([...Object.keys(before), ...Object.keys(after)])) if (!eq(before[k], after[k])) context[k] = after[k] ?? null;
+
+  if (noAnswer('apps')) delete context.running;
+  if (noAnswer('front')) delete context.front;
 
   const now1 = unreadPart(next), then = unreadPart(held);
   const unsure = now1 ?? (then && `in the earlier read, ${then}`);
@@ -871,20 +963,22 @@ export async function look({ app = null, menus = true, host = 'local', me = null
   const elements = [];
   let dropped = 0, window = null, truncated = false, prot = prot0, menuItems = [], menuMap = new Map();
   const alerts = [];
-  const unshown = [], unread = [], dates = [], notGiven = [];
-  let hidden = false;
+  const unshown = [], unread = [], dates = [], notGiven = [], mayMiss = [];
+  let hidden = false, slow = false;
   let exact = true, cutShort = false, menusRead = Boolean(menus);
   // Blocking alerts first: they are what a person would see on top.
   for (const aw of alertWins) {
     const a = { owner: aw.owner, title: aw.title || null };
     if (aw.owner === 'UserNotificationCenter') {
       const t = await E.req('tree', { pid: aw.pid, maxDepth: 12, budgetMs: 600 });
+      if (!t.ok) { answer('tree', t); mayMiss.push('*'); }
       const text = textsOf(t.windows || []).join(' · ');
       a.text = text.slice(0, 400);
       const pr = prune(t.windows || [], { pid: aw.pid, scope: 'alert', whole: Boolean(t.whole_text) });
-      unshown.push(...pr.unshown, ...pr.dates); unread.push(...pr.unread, ...(t.unread || [])); notGiven.push(...pr.notGiven);
+      unshown.push(...pr.unshown, ...pr.dates); unread.push(...(t.unread || []), ...pr.unread); notGiven.push(...pr.notGiven); mayMiss.push(...pr.mayMiss);
+      slow ||= Boolean(t.unchecked);
       exact &&= Boolean(t.whole_text && t.all_values);
-      cutShort ||= !t.ok || Boolean(t.truncated);
+      cutShort ||= Boolean(t.truncated);
       const hasSecure = pr.elements.some((e) => e.role === 'securetextfield');
       elements.push(...pr.elements.map((e) => ({ ...e, alert: { owner: aw.owner, text: a.text, hasSecure } })));
     }
@@ -901,20 +995,28 @@ export async function look({ app = null, menus = true, host = 'local', me = null
     const pr = prune(t.windows || [], { pid: target.pid, max: MAX_ELEMENTS - elements.length, whole: Boolean(t.whole_text) });
     elements.push(...pr.elements);
     unshown.push(...pr.unshown, ...(t.focus_outside ? [['focus', t.focus_outside]] : []));
-    unread.push(...pr.unread, ...(t.unread || [])); notGiven.push(...pr.notGiven); dates.push(...pr.dates);
+    unread.push(...(t.unread || []), ...pr.unread); notGiven.push(...pr.notGiven); dates.push(...pr.dates); mayMiss.push(...pr.mayMiss);
+    slow ||= Boolean(t.unchecked);
+    // nothing, not all of it, or no more than the first of it was read
+    if (!t.ok || truncated || pr.dropped || (t.unread || []).includes("the app's windows")) mayMiss.push('*');
     exact &&= Boolean(t.whole_text && t.all_values);
     cutShort ||= truncated;
     // A menu-bar app's status items (AXExtrasMenuBar): pressing one opens its menu or panel, no pointer.
     if (target.accessory) {
-      const x = await E.req('extras', { pid: target.pid }).catch(() => null);
-      cutShort ||= !x?.ok;
-      if (x?.unread) unread.push(`the status items of ${target.name}`);
-      for (const it of x?.extras || []) {
+      const x = await E.req('extras', { pid: target.pid }).catch((e) => ({ ok: false, error: e.message }));
+      if (!x.ok) errors.push(`extras: ${x.error || 'no answer'}`);
+      if (x.unread) unread.push(`the status items of ${target.name}`);
+      if (!x.ok || x.unread) mayMiss.push('menubaritem');
+      slow ||= Boolean(x.unchecked);
+      for (const it of x.extras || []) {
+        const missed = missedOf(it), parts = partsMissed(it, missed);
         const label = it.title || it.desc || target.name;
         unshown.push([...['title', 'desc', 'value', 'help'].map((k) => exactText(it, k)), inOrder(it.other || {}), stateOf(it, false)]);
         for (const a of it.not_given || []) notGiven.push(`${ATTR_NAMES[a] || a} of menubaritem`);
         if (it.unread) unread.push(`menubaritem[${label}]`);
-        elements.push({ role: 'menubaritem', label, full: `menu bar > menubaritem[${label}]`, ref: `menu bar > menubaritem[${label}]`, at: { pid: target.pid, p: it.p }, ...(it.frame ? { frame: it.frame } : {}), can: ['click'] });
+        if (nameless(it)) unread.push(`menubaritem[${label}] (its name)`);
+        if (nameless(it) || nameMissed(it, missed)) mayMiss.push('menubaritem');
+        elements.push({ role: 'menubaritem', label, full: `menu bar > menubaritem[${label}]`, ref: `menu bar > menubaritem[${label}]`, at: { pid: target.pid, p: it.p }, ...(it.frame ? { frame: it.frame } : {}), can: ['click'], ...(parts.length ? { unread: parts } : {}) });
       }
     }
     dropped = pr.dropped;
@@ -923,16 +1025,19 @@ export async function look({ app = null, menus = true, host = 'local', me = null
       if (!mc || now - mc.at >= menuAgeMs) {
         const m = await E.req('menus', { pid: target.pid, depth: 1 });
         const items = [], map = new Map();
+        let missed = false;
         for (const top of m.menus || []) {
-          if (/^apple$/i.test(top.title) || !top.title) continue;
+          if (/^apple$/i.test(top.title)) continue;
+          missed ||= Boolean(top.unread) || (top.items || []).some((it) => it.unread);
+          if (!top.title) continue;
           for (const it of top.items || []) {
-            if (it.enabled === false || it.submenu || !it.title) continue;
+            if (it.enabled === false || it.submenu || it.unread || !it.title) continue;
             const k = `${top.title} > ${it.title}`;
             if (!map.has(k)) { map.set(k, { pid: target.pid, p: it.p }); items.push(k); }
           }
         }
-        const missed = (m.menus || []).some((top) => top.unread || (top.items || []).some((it) => it.unread));
-        mc = { at: now, items, map, failed: m.ok === false ? `menus: ${m.error}${m.message ? ` (${m.message})` : ''}` : missed ? 'menus: not every menu item could be read' : null };
+        const failed = m.ok === false ? `menus: ${m.error}${m.message ? ` (${m.message})` : ''}` : !missed ? null : m.unchecked ? MENUS_SLOW : 'menus: not every menu item could be read';
+        mc = { at: now, items, map, failed };
         cache.menus.set(target.pid, mc);
       }
       menuItems = mc.items; menuMap = mc.map;
@@ -943,7 +1048,7 @@ export async function look({ app = null, menus = true, host = 'local', me = null
   const note = prot && !prot.read ? `not read: ${prot.why}`
     : !window && target ? `${target.name} has no window on this screen (none open, minimized, or on another Space): open one with menu/press_key, or activate it`
       : !elements.length ? 'this window exposes no accessibility elements (canvas or Electron?): try --layer pixels' : null;
-  const view = uiScreen({ ...base, layer: 'ax', target, window, alerts, elements, dropped, menus: menuItems, prot, truncated, note, unshown: exact ? unshown : null, unread, cutShort, menusRead, dates, notGiven, hidden, ax: { trusted: true, engine: trust.engine, screen_capture: Boolean(trust.screen_capture) } });
+  const view = uiScreen({ ...base, layer: 'ax', target, window, alerts, elements, dropped, menus: menuItems, prot, truncated, note, unshown: exact ? unshown : null, unread, cutShort, menusRead, dates, notGiven, hidden, slow, mayMiss, ax: { trusted: true, engine: trust.engine, screen_capture: Boolean(trust.screen_capture) } });
   // The screen's identity (front app, window, alerts), without the elements, values and frames, which can keep
   // streaming (a folder filling in, a window animating) long after the action has landed.
   const sig = createHash('sha256').update(JSON.stringify([view.focus, window?.title, front?.pid, alerts.map((a) => a.owner)])).digest('hex').slice(0, 12);

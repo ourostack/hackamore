@@ -21,16 +21,17 @@ function grantAccessibility(...clients) {
   }
 }
 
-test('--diff in a real window: dates, selected text, tabs and a value of no known kind', { skip, timeout: 600000 }, async (t) => {
+// Starts a fixture and the real engine, and returns how to read and drive it with `--diff` as a caller would.
+async function open(t, fixture, name) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hackamore-window-'));
   process.env.HACKAMORE_CACHE = dir;
   const A = await import('../src/ax.mjs');
   const { replyText } = await import('../src/demo.mjs');
   const bin = await A.engineBin({ cache: dir });
   grantAccessibility(bin, fs.realpathSync(process.execPath), '/bin/bash', '/bin/sh', '/bin/zsh');
-  const exe = path.join(dir, 'Fixture');
-  execFileSync('swiftc', ['-o', exe, path.join(HERE, 'fixtures/diff-window.swift')]);
-  const app = spawn(exe, { stdio: ['ignore', 'pipe', 'inherit'] });
+  const exe = path.join(dir, name);
+  execFileSync('swiftc', ['-o', exe, path.join(HERE, 'fixtures', fixture)]);
+  const app = spawn(exe, { stdio: ['pipe', 'pipe', 'inherit'] });
   const eng = new A.Engine(bin);
   t.after(() => { eng.stop(); app.kill(); });
   await once(app.stdout, 'data');
@@ -41,10 +42,16 @@ test('--diff in a real window: dates, selected text, tabs and a value of no know
   const run = async (sub, p) => {
     let out;
     const transport = async (args) => ({ ok: true, ...(await A.busHandler(args, { ...ctx, cache: A.newCache() })) });
-    const code = await A.cmdUiReins(sub, { app: 'Fixture', as: 'window', ...p }, { transport, print: (o) => { out = o; } });
+    const code = await A.cmdUiReins(sub, { app: name, as: 'window', ...p }, { transport, print: (o) => { out = o; } });
     assert.equal(code, 0, JSON.stringify(out));
     return out;
   };
+  const tell = async (line) => { const said = once(app.stdout, 'data'); app.stdin.write(`${line}\n`); await said; };
+  return { run, tell, replyText };
+}
+
+test('--diff in a real window: dates, selected text, tabs and a value of no known kind', { skip, timeout: 600000 }, async (t) => {
+  const { run, replyText } = await open(t, 'diff-window.swift', 'Fixture');
   const ls = async () => (await run('ls', { diff: true })).diff;
   const press = async (action, input) => (await run('do', { action, inputJson: JSON.stringify(input), diff: true })).screen.diff;
   const click = (name) => press('click', { element: `button[${name}]` });
@@ -93,4 +100,70 @@ test('--diff in a real window: dates, selected text, tabs and a value of no know
   const odd = await click('Change odd');
   assert.equal(odd.same, undefined, JSON.stringify(odd));
   assert.match(odd.unsure, /Odd/);
+});
+
+test('--diff in a real app that answers slowly or not at all', { skip, timeout: 600000 }, async (t) => {
+  const { run, tell, replyText } = await open(t, 'slow-app.swift', 'Slow');
+  const whole = () => run('ls', {});
+  const diff = async () => (await run('ls', { diff: true })).diff;
+  const after = async (...lines) => { for (const l of lines) await tell(l); return diff(); };
+  const same = (d, why) => { assert.equal(d.same, true, `${why}: ${JSON.stringify(d)}`); assert.equal(d.unsure, undefined, why); };
+  const unsure = (d, pattern, why) => {
+    assert.equal(d.same, undefined, `${why}: ${JSON.stringify(d)}`);
+    assert.match(d.unsure || '', pattern, `${why}: ${JSON.stringify(d)}`);
+    assert.deepEqual([d.del, d.menus, d.put], [undefined, undefined, undefined], `${why}: ${JSON.stringify(d)}`);
+  };
+  const first = await whole();
+  const count = first.state.elements.length;
+  assert.deepEqual(first.actions.find((a) => a.name === 'menu').input.properties.item.enum, ['File > New', 'File > Close']);
+  await diff();
+  same(await diff(), 'untouched');
+
+  // in time: a change is named
+  assert.deepEqual((await after('off close')).menus, { gone: ['File > Close'] });
+  assert.deepEqual((await after('on close')).menus, { added: ['File > Close'] });
+
+  // the ten items without a title use up the time for asking again, then Close fails
+  unsure(await after('slow menus', 'fail close enabled', 'off close'), /too slow to check every menu item/, 'the state of an item');
+  await after('slow none', 'fail close none', 'on close');
+  await diff();
+  same(await diff(), 'menus answering again');
+  unsure(await after('slow menus', 'fail close title'), /too slow to check every menu item/, 'the name of an item');
+  await after('slow none', 'fail close none');
+  await diff();
+
+  // the same in the window, which still gives as many elements
+  unsure(await after('slow window', 'fail button enabled', 'off button'), /too slow/, 'the state of a button');
+  assert.equal((await whole()).state.elements.length, count);
+  await after('slow none', 'fail button none', 'on button');
+  await diff();
+  same(await diff(), 'the window answering again');
+  await tell('off button');
+  assert.deepEqual((await diff()).put?.map((e) => [e.ref, e.enabled]), [['button[Send]', false]]);
+  await after('on button');
+
+  // the focus moves between two elements that are in no window and say nothing of themselves
+  await after('focus one');
+  unsure(await after('focus two'), /keyboard focus/, 'focus');
+  await after('focus none');
+  await diff();
+  same(await diff(), 'focus back');
+
+  // a description that fails matters only where nothing else says what the control is
+  for (const [name, is] of [['icon', unsure], ['button', same], ['text', same]]) {
+    await after(`fail ${name} desc`);
+    is(await after(`describe ${name} Other`), /its name/, `${name} without its description`);
+    await after(`fail ${name} none`);
+  }
+
+  await whole();
+  let d = await after('remove End');
+  assert.deepEqual([d.state?.dates, d.dates_gone?.map((x) => [x.label, x.value.slice(0, 10)]), d.unshown], [undefined, [['End', '2027-03-05']], undefined], JSON.stringify(d));
+  assert.match(replyText({ diff: d }), /gone: date\[End\]/);
+  d = await after('restore End', 'date Start');
+  assert.deepEqual(d.state.dates.map((x) => [x.label, x.value.slice(0, 10)]).sort(), [['End', '2027-03-05'], ['Start', '2027-03-05']]);
+  d = await after('date End');
+  assert.deepEqual([d.state.dates.map((x) => [x.label, x.value.slice(0, 10)]), d.dates_gone], [[['End', '2027-03-06']], undefined]);
+  d = await after('remove Start', 'remove End');
+  assert.deepEqual([d.state?.dates, d.dates_gone?.map((x) => x.label).sort()], [undefined, ['End', 'Start']], JSON.stringify(d));
 });

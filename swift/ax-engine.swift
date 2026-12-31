@@ -71,7 +71,7 @@ func readable(_ v: Any) -> Any? {
 }
 
 // Time this request has spent asking again (see copyMany). A tree read gets that much longer, so a slow app still gives as
-// many elements; past the limit it stops asking and says that some answers went unchecked.
+// many elements; past the limit it stops asking and says which answers went unchecked.
 var askedAgain = 0.0, unchecked = false
 let askAgainFor = 1.0 // seconds; a usual window takes under 0.1, and with the walk's own 1.5 this stays inside the 5 s a request may take (hackamore#1192, 2026-12)
 
@@ -83,10 +83,12 @@ func axError(_ v: AnyObject) -> AXError? {
 }
 
 // `unread` names the attributes the app has but didn't give in a form we can read, so a caller knows it can't tell.
+// `unchecked` names the empty answers there was no time to ask about again: each may be a failure or truly empty.
 // `other` holds what an app gives where text belongs but in another form (a date), apart from the texts that name things.
-func copyMany(_ el: AXUIElement, confirm: Set<String>? = nil) -> [String: Any] {
+// `confirm` picks which empty answers to ask about again, given what came before them (readAttrs is in order).
+func copyMany(_ el: AXUIElement, confirm: ((String, [String: Any]) -> Bool)? = nil) -> [String: Any] {
   var out: [String: Any] = [:]
-  var unread: [String] = [], notGiven: [String] = []
+  var unread: [String] = [], notGiven: [String] = [], unasked: [String] = []
   var other: [String: Any] = [:]
   var vals: CFArray?
   guard AXUIElementCopyMultipleAttributeValues(el, readAttrs as CFArray, AXCopyMultipleAttributeOptions(rawValue: 0), &vals) == .success,
@@ -95,14 +97,14 @@ func copyMany(_ el: AXUIElement, confirm: Set<String>? = nil) -> [String: Any] {
     var v = arr[i]
     let name = attr as String
     // Asked for many at once, a value the app failed to give comes back as "no value". Asked alone, it says it failed.
-    if axError(v) == .noValue, confirm?.contains(name) ?? compared(name, role: out["AXRole"] as? String) {
+    if axError(v) == .noValue, confirm?(name, out) ?? compared(name, role: out["AXRole"] as? String) {
       if askedAgain < askAgainFor {
         let t0 = Date()
         var one: CFTypeRef?
         var e = AXUIElementCopyAttributeValue(el, attr, &one)
         if e == .success { v = one ?? kCFNull } else if let x = AXValueCreate(.axError, &e) { v = x }
         askedAgain += Date().timeIntervalSince(t0)
-      } else { unchecked = true }
+      } else { unchecked = true; unasked.append(name) }
     }
     if CFGetTypeID(v) == AXValueGetTypeID() {
       let ax = v as! AXValue
@@ -136,9 +138,15 @@ func copyMany(_ el: AXUIElement, confirm: Set<String>? = nil) -> [String: Any] {
     }
   }
   if !unread.isEmpty { out["unread"] = unread }
+  if !unasked.isEmpty { out["unchecked"] = unasked }
   if !notGiven.isEmpty { out["not_given"] = notGiven }
   if !other.isEmpty { out["other"] = other }
   return out
+}
+
+// Whether one of these went unread or unchecked on an element copyMany read.
+func missed(_ a: [String: Any], _ names: Set<String>) -> Bool {
+  ((a["unread"] as? [String] ?? []) + (a["unchecked"] as? [String] ?? [])).contains { $0 == "everything" || names.contains($0) }
 }
 
 func rawText(_ v: Any?) -> String? {
@@ -172,9 +180,11 @@ func putText(_ n: inout [String: Any], _ key: String, _ v: Any?, max: Int = 200,
 
 func bool(_ v: Any?) -> Bool? { (v as? NSNumber).map { $0.boolValue } }
 
-func actions(_ el: AXUIElement) -> [String] {
+// nil: the element didn't say what it can do.
+func actions(_ el: AXUIElement) -> [String]? {
   var names: CFArray?
-  guard AXUIElementCopyActionNames(el, &names) == .success, let a = names as? [String] else { return [] }
+  let e = AXUIElementCopyActionNames(el, &names)
+  guard e == .success, let a = names as? [String] else { return e == .success || notThere.contains(e) || e == .actionUnsupported ? [] : nil }
   return a.filter { !$0.hasPrefix("AXScrollTo") && $0 != "AXShowDefaultUI" && $0 != "AXShowAlternateUI" }
 }
 
@@ -264,14 +274,14 @@ func node(_ el: AXUIElement, path: String, depth: Int, maxDepth: Int, maxChildre
     rect = CGRect(origin: p, size: s)
   }
   if let g = a["not_given"] { n["not_given"] = g }
+  if let u = a["unchecked"] { n["unchecked"] = u }
   if !unread.isEmpty { n["unread"] = unread }
   if let r = rect, let c = clip, r.width > 0, r.height > 0, !r.intersects(c) {
     n["clipped"] = true
     return n
   }
   if !noActions.contains(role) {
-    let acts = actions(el)
-    if !acts.isEmpty { n["actions"] = acts }
+    if let acts = actions(el) { if !acts.isEmpty { n["actions"] = acts } } else { unread.append("AXActions"); n["unread"] = unread }
   }
   if ["AXTextField", "AXTextArea", "AXComboBox", "AXSearchField", "AXSlider", "AXCheckBox", "AXSecureTextField"].contains(role) || n["subrole"] as? String == "AXSearchField" {
     if settable(el) { n["settable"] = true }
@@ -282,7 +292,9 @@ func node(_ el: AXUIElement, path: String, depth: Int, maxDepth: Int, maxChildre
     var total = 0
     if visibleRowRoles.contains(role) {
       var v: CFTypeRef?
-      if AXUIElementCopyAttributeValue(el, "AXVisibleRows" as CFString, &v) == .success, let rows = v as? [AXUIElement] {
+      let ve = AXUIElementCopyAttributeValue(el, "AXVisibleRows" as CFString, &v)
+      if ve != .success && !notThere.contains(ve) { unread.append("AXVisibleRows"); n["unread"] = unread }
+      if ve == .success, let rows = v as? [AXUIElement] {
         kids = rows; prefix = "v"
         unread.removeAll { $0 == "AXChildren" } // its rows are what is read
         n["unread"] = unread.isEmpty ? nil : unread
@@ -394,33 +406,40 @@ func role(_ el: AXUIElement) throws -> String? {
   return v as? String
 }
 
-let menuAttrs: Set<String> = ["AXTitle", "AXEnabled", "AXChildren"]
-// A menu or item whose name or state couldn't be read is still listed, marked `unread`, so its absence isn't taken for a change.
-func unreadMenu(_ a: [String: Any]) -> Bool { (a["unread"] as? [String] ?? []).contains { $0 == "everything" || menuAttrs.contains($0) } }
+// A menu or item that would be shown as it isn't, because its name, state or submenu went unread or unchecked, is listed as
+// `unread`, so it is neither offered nor taken for one that went away. A separator is an item whose name is truly empty,
+// and an item that is turned off is never offered, so nothing more is asked about those.
+let menuName: Set<String> = ["AXTitle"], menuRest: Set<String> = ["AXEnabled", "AXChildren"]
+func copyMenu(_ el: AXUIElement) -> [String: Any] {
+  copyMany(el) { name, got in
+    name == "AXTitle" || (menuRest.contains(name) && str(got["AXTitle"]) != nil && (name == "AXEnabled" || bool(got["AXEnabled"]) != false))
+  }
+}
 
 func menus(pid: pid_t, depth: Int) -> [[String: Any]] {
   let app = appElement(pid)
-  guard let bar = child(app, "AXMenuBar") else {
-    var v: CFTypeRef?
-    let e = AXUIElementCopyAttributeValue(app, "AXMenuBar" as CFString, &v)
-    return e == .success || notThere.contains(e) ? [] : [["p": "m", "title": "", "unread": true]]
-  }
+  let none: [[String: Any]] = [["p": "m", "title": "", "unread": true]]
+  var bv: CFTypeRef?
+  let be = AXUIElementCopyAttributeValue(app, "AXMenuBar" as CFString, &bv)
+  guard be == .success, let bar = bv, CFGetTypeID(bar) == AXUIElementGetTypeID() else { return be == .success || notThere.contains(be) ? [] : none }
+  guard let tops = listed(bar as! AXUIElement, "AXChildren") else { return none }
   var out: [[String: Any]] = []
-  guard let tops = listed(bar, "AXChildren") else { return [["p": "m", "title": "", "unread": true]] }
   for (i, item) in tops.enumerated() {
-    let a = copyMany(item, confirm: menuAttrs)
-    if unreadMenu(a) { out.append(["p": "m\(i)", "title": str(a["AXTitle"]) ?? "", "unread": true]); continue }
-    guard let t = str(a["AXTitle"]) else { continue }
-    var m: [String: Any] = ["p": "m\(i)", "title": t]
+    let a = copyMenu(item)
+    let t = str(a["AXTitle"])
+    if t == nil && !missed(a, menuName) { continue }
+    var m: [String: Any] = ["p": "m\(i)", "title": t ?? ""]
+    if t == nil || missed(a, ["AXChildren"]) { m["unread"] = true; out.append(m); continue }
     if depth > 0, let menu = (a["AXChildren"] as? [AXUIElement])?.first {
       var items: [[String: Any]] = []
       guard let all = listed(menu, "AXChildren") else { m["unread"] = true; out.append(m); continue }
       for (j, mi) in all.enumerated() {
-        let b = copyMany(mi, confirm: menuAttrs)
-        if unreadMenu(b) { items.append(["p": "m\(i).\(j)", "title": "", "unread": true]); continue }
-        guard let mt = str(b["AXTitle"]) else { continue }
-        var x: [String: Any] = ["p": "m\(i).\(j)", "title": mt]
-        if let e = bool(b["AXEnabled"]) { x["enabled"] = e }
+        let b = copyMenu(mi)
+        let mt = str(b["AXTitle"]), e = bool(b["AXEnabled"])
+        if mt == nil && !missed(b, menuName) { continue }
+        var x: [String: Any] = ["p": "m\(i).\(j)", "title": mt ?? ""]
+        if let e = e { x["enabled"] = e }
+        if mt == nil || (e != false && missed(b, menuRest)) { x["unread"] = true }
         if !(b["AXChildren"] as? [AXUIElement] ?? []).isEmpty { x["submenu"] = true }
         items.append(x)
       }
@@ -660,12 +679,16 @@ func handle(_ r: [String: Any]) -> [String: Any] {
     let all = given ?? []
     var fv: CFTypeRef?
     let fe = AXUIElementCopyAttributeValue(app, "AXFocusedUIElement" as CFString, &fv)
+    var missing: [String] = []
     let focus = fe == .success && fv != nil && CFGetTypeID(fv!) == AXUIElementGetTypeID() ? (fv as! AXUIElement) : nil
     budget.focus = focus
     for (i, w) in all.enumerated() {
       // the front window in full; the others only their own controls (title, close), so a busy app stays fast
       ws.append(node(w, path: "w\(i)", depth: 0, maxDepth: i == 0 || r["allWindows"] as? Bool == true ? maxDepth : 1, maxChildren: maxChildren, budget: &budget))
-      if bool(copyOne(w, "AXMinimized")) == true { ws[i]["minimized"] = true }
+      var mv: CFTypeRef?
+      let me = AXUIElementCopyAttributeValue(w, "AXMinimized" as CFString, &mv)
+      if me != .success && !notThere.contains(me) && !missing.contains("whether a window is minimized") { missing.append("whether a window is minimized") }
+      if bool(mv) == true { ws[i]["minimized"] = true }
       if budget.nodes <= 0 { budget.truncated = true; break }
     }
     var focusedPath: String? = nil
@@ -673,19 +696,21 @@ func handle(_ r: [String: Any]) -> [String: Any] {
     var o: [String: Any] = ["ok": true, "pid": Int(pid), "windows": ws, "whole_text": true, "truncated": budget.truncated, "ms": Int(Date().timeIntervalSince(t0) * 1000)]
     if let f = focusedPath { o["focused_role"] = f }
     o["all_values"] = true // `unread` and `selection` are on every element that has them
-    var missed: [String] = []
-    if given == nil { missed.append("the app's windows") }
-    if fe != .success && !notThere.contains(fe) { missed.append("what has the keyboard focus") }
+    if given == nil { missing.append("the app's windows") }
+    var focusKnown = fe == .success || notThere.contains(fe)
     // the focus is on something the walk didn't meet: outside the part in view, or drawn by another process
     if let f = budget.focus {
       let a = copyMany(f)
-      let at = (a["AXPosition"] as? CGPoint).map { "\($0.x) \($0.y)" } ?? ""
-      o["focus_outside"] = shortHash("\(focusedPath ?? "") \(rawText(a["AXTitle"]) ?? "") \(rawText(a["AXDescription"]) ?? "") \(at)")
+      let at = (a["AXPosition"] as? CGPoint).map { "\($0.x) \($0.y)" }
+      // two elements that say nothing of themselves, or not where they are, can't be told apart
+      if at == nil || missed(a, ["AXRole", "AXTitle", "AXDescription", "AXPosition"]) { focusKnown = false }
+      o["focus_outside"] = shortHash("\(focusedPath ?? "") \(rawText(a["AXTitle"]) ?? "") \(rawText(a["AXDescription"]) ?? "") \(at ?? "")")
     }
+    if !focusKnown { missing.append("what has the keyboard focus") }
     if NSRunningApplication(processIdentifier: pid)?.isHidden == true { o["hidden"] = true }
     if r["menus"] as? Bool == true { o["menus"] = menus(pid: pid, depth: r["menuDepth"] as? Int ?? 1) }
-    if unchecked { missed.append("empty answers there was no time to ask about again") }
-    if !missed.isEmpty { o["unread"] = missed }
+    if unchecked { o["unchecked"] = true }
+    if !missing.isEmpty { o["unread"] = missing }
     return o
   case "extras":
     // The status items of a menu-bar app, and the menu each opens when it is open: { p, title, desc, items }.
@@ -694,8 +719,8 @@ func handle(_ r: [String: Any]) -> [String: Any] {
     var bv: CFTypeRef?
     let be = AXUIElementCopyAttributeValue(app, "AXExtrasMenuBar" as CFString, &bv)
     if be != .success && !notThere.contains(be) { return ["ok": true, "extras": [], "unread": true] }
-    guard let bar = child(app, "AXExtrasMenuBar") else { return ["ok": true, "extras": []] }
-    guard let items = listed(bar, "AXChildren") else { return ["ok": true, "extras": [], "unread": true] }
+    guard let bar = bv, CFGetTypeID(bar) == AXUIElementGetTypeID() else { return ["ok": true, "extras": []] }
+    guard let items = listed(bar as! AXUIElement, "AXChildren") else { return ["ok": true, "extras": [], "unread": true] }
     var out: [[String: Any]] = []
     for (i, item) in items.enumerated() {
       let a = copyMany(item)
@@ -709,13 +734,14 @@ func handle(_ r: [String: Any]) -> [String: Any] {
       if let o = a["other"] { x["other"] = o }
       if let g = a["not_given"] { x["not_given"] = g }
       if let p = a["AXPosition"] as? CGPoint, let z = a["AXSize"] as? CGSize { x["frame"] = [Int(p.x.rounded()), Int(p.y.rounded()), Int(z.width.rounded()), Int(z.height.rounded())] }
-      if let u = a["unread"] { x["unread"] = u }
+      for k in ["unread", "unchecked"] { if let u = a[k] { x[k] = u } }
       out.append(x)
     }
-    return unchecked ? ["ok": true, "extras": out, "unread": true] : ["ok": true, "extras": out]
+    return unchecked ? ["ok": true, "extras": out, "unchecked": true] : ["ok": true, "extras": out]
   case "menus":
     guard let pid = pidArg(r) else { return ["ok": false, "error": "no-app"] }
-    return ["ok": true, "menus": menus(pid: pid, depth: r["depth"] as? Int ?? 1)]
+    let all = menus(pid: pid, depth: r["depth"] as? Int ?? 1)
+    return unchecked ? ["ok": true, "menus": all, "unchecked": true] : ["ok": true, "menus": all]
   case "perform":
     guard let pid = pidArg(r), let p = r["path"] as? String, let el = resolve(pid: pid, path: p) else { return ["ok": false, "error": "no-element"] }
     let action = r["action"] as? String ?? "AXPress"

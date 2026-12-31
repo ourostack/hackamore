@@ -3,6 +3,7 @@
 // renderer is `--tty` on ls, do, batch and journey.
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { dateChanges } from './ax.mjs';
 import { paint, terminalStyle } from '../lib/ouro-ui/registry/ouro/ax/terminal.ts';
 
 export const SESSION_VERSION = 1;
@@ -85,7 +86,7 @@ export function treeText(view, { p = paint({ color: false }) } = {}) {
   const depth = (k, seen = 0) => (parent[k] == null || seen > els.length ? 0 : 1 + depth(els.findIndex((e) => e.i === parent[k]), seen + 1));
   els.forEach((e, k) => {
     const marks = [e.value != null && e.value !== '' ? `= ${JSON.stringify(e.value)}` : '', e.focused ? 'focused' : '', e.selected ? 'selected' : '', e.enabled === false ? 'disabled' : ''].filter(Boolean).join('  ');
-    out.push(`${'  '.repeat(depth(k) + 1)}${p.dim(`#${e.i}`)} ${e.enabled === false ? p.dim(lastSeg(e.ref)) : lastSeg(e.ref)}${marks ? `  ${p.cyan(marks)}` : ''}`);
+    out.push(`${'  '.repeat(depth(k) + 1)}${p.dim(`#${e.i}`)} ${e.enabled === false ? p.dim(lastSeg(e.ref)) : lastSeg(e.ref)}${marks ? `  ${p.cyan(marks)}` : ''}${unreadText(e, p)}`);
   });
   for (const d of s.dates || []) out.push(dateText(d, p));
   if (!els.length) out.push(`  ${p.dim(s.note || 'nothing on this screen to act on')}`);
@@ -94,9 +95,11 @@ export function treeText(view, { p = paint({ color: false }) } = {}) {
   return out.join('\n');
 }
 
-const dateText = (d, p) => `  date${d.label ? `[${d.label}]` : ''}  ${p.cyan(`= ${JSON.stringify(d.value)}`)}${d.selected ? `  ${p.cyan('selected')}` : ''}${d.enabled === false ? `  ${p.cyan('disabled')}` : ''}`;
+const dateText = (d, p) => `  date${d.label ? `[${d.label}]` : ''}  ${p.cyan(`= ${JSON.stringify(d.value)}`)}${d.selected ? `  ${p.cyan('selected')}` : ''}${d.enabled === false ? `  ${p.cyan('disabled')}` : ''}${unreadText(d, p)}`;
+const unreadText = (e, p) => (Array.isArray(e.unread) ? `  ${p.dim(`(couldn't read: ${e.unread.join(', ')})`)}` : '');
 const selectionText = (s, p) => (!s ? '' : `  ${p.dim(s.start === undefined ? `(${s.chars} characters selected)` : s.start === s.end ? `(caret at ${s.start})` : `(selected ${s.start} to ${s.end}${s.parts ? `, in ${s.parts} parts` : ''})`)}`);
-const shownValue = (e, p) => `${e.value != null ? `  ${p.cyan(`= ${JSON.stringify(e.value)}`)}` : ''}${e.whole_text ? `  ${p.dim(`(${e.whole_text.chars != null ? `${e.whole_text.chars} characters, ` : ''}not shown exactly)`)}` : ''}${selectionText(e.selection, p)}`;
+const shownValue = (e, p) => `${e.value != null ? `  ${p.cyan(`= ${JSON.stringify(e.value)}`)}` : ''}${e.whole_text ? `  ${p.dim(`(${e.whole_text.chars != null ? `${e.whole_text.chars} characters, ` : ''}not shown exactly)`)}` : ''}${selectionText(e.selection, p)}${unreadText(e, p)}`;
+const goneDate = (d, p) => `  ${p.dim(`gone: date${d.label ? `[${d.label}]` : ''}, which was ${JSON.stringify(d.value)}`)}`;
 const gone = (ref, p) => `  ${p.dim(`gone: ${lastSeg(ref)}`)}`;
 
 // What a person sees change between two screens: the elements that are new or differ, one line each, then what is gone.
@@ -105,8 +108,8 @@ function changesText(prev, next, p) {
   const was = prev.state?.elements || [], now = next.state?.elements || [];
   const before = new Set(was.map(key)), refs = new Set(now.map((e) => e.ref));
   const out = now.filter((e) => !before.has(key(e))).map((e) => `  ${p.dim(`#${e.i}`)} ${lastSeg(e.ref)}${shownValue(e, p)}`);
-  const old = (prev.state?.dates || []).map((d) => dateText(d, p));
-  out.push(...(next.state?.dates || []).map((d) => dateText(d, p)).filter((l) => !old.includes(l)));
+  const dates = dateChanges(prev.state?.dates, next.state?.dates);
+  out.push(...dates.changed.map((d) => dateText(d, p)), ...dates.gone.map((d) => goneDate(d, p)));
   out.push(...was.filter((e) => !refs.has(e.ref)).map((e) => gone(e.ref, p)));
   return out.length ? out.join('\n') : p.dim('  nothing shown here changed');
 }
@@ -118,6 +121,8 @@ function diffText(d, p) {
   for (const e of d.put || []) out.push(`  ${lastSeg(e.ref)}${shownValue(e, p)}${e.focused ? `  ${p.cyan('focused')}` : ''}${e.selected ? `  ${p.cyan('selected')}` : ''}${e.enabled === false ? `  ${p.cyan('disabled')}` : ''}`);
   for (const x of d.state?.dates || []) out.push(dateText(x, p));
   for (const ref of d.del || []) out.push(gone(ref, p));
+  for (const x of d.dates_gone || []) out.push(goneDate(x, p));
+  for (const ref of d.not_found || []) out.push(`  ${p.dim(`not found in this read, but it may still be there: ${lastSeg(ref)}`)}`);
   for (const m of d.menus?.added || []) out.push(`  menu: ${m}`);
   for (const m of d.menus?.gone || []) out.push(`  ${p.dim(`gone from the menus: ${m}`)}`);
   if (d.menus?.reordered) out.push(p.dim('  the menus are in another order'));

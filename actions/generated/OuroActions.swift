@@ -723,7 +723,7 @@ public struct DoIntent: AppIntent {
     public var idle: Double?
     @Parameter(title: "Record to", description: "Write the step to this file, for a journey.")
     public var record: String?
-    @Parameter(title: "Diff", description: "Show only what changed after the action.")
+    @Parameter(title: "Diff", description: "Show only what changed since the last screen read here.")
     public var diff: Bool?
     @Parameter(title: "Record session to", description: "Add this command and its reply to a session file that hackamore demo replays. Keeps the app's window, not the rest of the Mac.")
     public var recordSession: String?
@@ -873,7 +873,7 @@ public struct BatchIntent: AppIntent {
     public var idle: Double?
     @Parameter(title: "Record to", description: "Write the steps to this file, for a journey.")
     public var record: String?
-    @Parameter(title: "Diff", description: "Show only what changed after the last step.")
+    @Parameter(title: "Diff", description: "Show only what changed since the last screen read here.")
     public var diff: Bool?
     @Parameter(title: "Record session to", description: "Add this command and its reply to a session file that hackamore demo replays. Keeps the app's window, not the rest of the Mac.")
     public var recordSession: String?

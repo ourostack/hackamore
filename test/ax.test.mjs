@@ -854,6 +854,100 @@ test('--diff: menu items that could not be read are not called gone', async () =
   assert.equal(diff.same, undefined);
 });
 
+// `answers` stands in for whole engine replies, as a slow or silent app makes them.
+async function readWith(tree, answers = {}) {
+  const w = world();
+  w.E.state.trees[FINDER.pid] = tree;
+  const req = w.E.req;
+  w.E.req = async (op, q) => { const x = await req(op, q); return answers[op] ? { ...x, ...answers[op] } : x; };
+  return U.pack((await U.look({ ...w.opts, menuAgeMs: 0 })).view);
+}
+
+test('--diff: a menu item too slow to check is neither offered nor gone, and the reply says why it is unsure', async () => {
+  const menus = (item) => ({ menus: [{ p: 'm1', title: 'File', items: [{ p: 'm1.0', title: 'New' }, ...(item ? [{ p: 'm1.1', title: 'Close', ...item }] : [])] }] });
+  const read = (item, more) => readWith(noteWindow('x'), { menus: { ...menus(item), ...more } });
+  const full = await read({ enabled: true });
+  for (const [why, item] of [['its state', { unread: true }], ['its name', { title: '', enabled: true, unread: true }]]) {
+    const blind = await read(item, { unchecked: true });
+    assert.ok(!JSON.stringify(blind.actions).includes('File > Close'), `${why}: not offered`);
+    for (const [a, b] of [[full, blind], [blind, blind], [blind, full]]) {
+      const { diff } = U.screenChanges(a, b);
+      assert.equal(diff.same, undefined, why);
+      assert.equal(diff.menus, undefined, why);
+      assert.match(diff.unsure, /too slow to check every menu item/, why);
+    }
+  }
+  assert.equal(U.screenChanges(full, await read({ enabled: true }, { unchecked: true })).diff.same, true, 'an empty answer that decides nothing, such as a shortcut, is no doubt');
+  for (const now of [{ enabled: false }, null]) assert.deepEqual(U.screenChanges(full, await read(now)).diff.menus, { gone: ['File > Close'] });
+});
+
+test('--diff: an element that could not be read or found is not called gone or changed', async () => {
+  const page = (one, two) => noteWindow('x', { more: [
+    { p: 'w0.1', role: 'AXButton', title: 'Send', enabled: true, frame: [0, 0, 40, 20], actions: ['AXPress'], ...one },
+    ...(two === null ? [] : [{ p: 'w0.2', role: 'AXButton', title: 'Mail', frame: [50, 0, 40, 20], actions: ['AXPress'], ...two }])] });
+  const was = await readWith(page());
+  const state = U.screenChanges(was, await readWith(page({ enabled: undefined, unchecked: ['AXEnabled'] }), { tree: { unchecked: true } })).diff;
+  assert.deepEqual([state.same, state.put, state.del], [undefined, undefined, undefined]);
+  assert.match(state.unsure, /too slow to check every answer/);
+  const blind = await readWith(page({ enabled: undefined, unchecked: ['AXEnabled'] }), { tree: { unchecked: true } });
+  assert.deepEqual(blind.state.elements.find((e) => /Send/.test(e.ref)).unread, ['enabled']);
+  assert.match(D.treeText(blind), /button\[Send\].*couldn't read: enabled/);
+
+  const name = U.screenChanges(was, await readWith(page({ title: undefined, unread: ['AXTitle'] }))).diff;
+  assert.equal(name.del, undefined, JSON.stringify(name));
+  assert.ok(name.not_found.includes('button[Send]'));
+  assert.match(D.replyText({ diff: name }), /may still be there: button\[Send\]/);
+  assert.ok(name.unsure);
+
+  assert.deepEqual(U.screenChanges(was, await readWith(page({}, null))).diff.del, ['button[Mail]'], 'with everything read, gone is gone');
+  const silent = U.screenChanges(was, await readWith(page(), { tree: { ok: false, error: 'engine-timeout', windows: [] } })).diff;
+  assert.equal(silent.del, undefined);
+  assert.match(silent.unsure, /didn't answer in time/);
+  const focus = await readWith(page(), { tree: { unread: ['what has the keyboard focus'] } });
+  assert.match(U.screenChanges(focus, focus).diff.unsure, /keyboard focus/);
+});
+
+test('--diff: a control with no name but the description its app fails to give is never "same"', async () => {
+  const quiet = { frame: [0, 0, 40, 20], not_given: ['AXDescription'] };
+  for (const [why, node, unsure] of [
+    ['icon button', { role: 'AXButton', actions: ['AXPress'] }, true],
+    ['icon switch', { role: 'AXCheckBox', value: 1, actions: ['AXPress'] }, true],
+    ['named button', { role: 'AXButton', title: 'Mute', actions: ['AXPress'] }, false],
+    ['text area', { role: 'AXTextArea', value: 'milk', settable: true }, false],
+    ['outline', { role: 'AXOutline' }, false],
+  ]) {
+    const a = await readWith(noteWindow('x', { more: [{ p: 'w0.1', ...quiet, ...node }] }));
+    const { diff } = U.screenChanges(a, a);
+    assert.equal(diff.same, unsure ? undefined : true, why);
+    if (unsure) assert.match(diff.unsure, /\(its name\)/, why);
+    else assert.equal(diff.unsure, undefined, why);
+  }
+});
+
+test('--diff: only the dates that changed are listed, and a removed one is named as removed', async () => {
+  const page = (dates) => noteWindow('x', { more: Object.entries(dates).map(([label, day], k) => ({ p: `w0.${k + 1}`, role: 'AXDateTimeArea', desc: label, other: { AXValue: `2027-03-0${day}T09:00:00Z` }, frame: [0, 30 * k, 90, 20] })) });
+  const [both, start, none, later, swapped] = await screens(page({ Start: 4, End: 5 }), page({ Start: 4 }), page({}), page({ Start: 4, End: 6 }), page({ End: 5 }));
+  const told = (a, b) => {
+    const { rev: _r, since: _s, ...d } = U.screenChanges(a, b).diff;
+    assert.equal(d.unshown, undefined, JSON.stringify(d));
+    return { changed: d.state?.dates?.map((x) => [x.label, x.value]), gone: d.dates_gone, text: D.replyText({ diff: d }) };
+  };
+  const end = { label: 'End', value: '2027-03-05T09:00:00Z' }, first = { label: 'Start', value: '2027-03-04T09:00:00Z' };
+  let r = told(both, start);
+  assert.deepEqual([r.changed, r.gone], [undefined, [end]]);
+  assert.match(r.text, /gone: date\[End\], which was "2027-03-05/);
+  assert.doesNotMatch(r.text, /Start/);
+  r = told(both, none);
+  assert.deepEqual([r.changed, r.gone], [undefined, [first, end]]);
+  assert.match(r.text, /gone: date\[Start\][^]*gone: date\[End\]/);
+  r = told(both, later);
+  assert.deepEqual([r.changed, r.gone], [[['End', '2027-03-06T09:00:00Z']], undefined]);
+  assert.match(r.text, /date\[End\] .*2027-03-06/);
+  assert.doesNotMatch(r.text, /Start|gone/);
+  assert.deepEqual(told(start, both).changed, [['End', '2027-03-05T09:00:00Z']]);
+  assert.deepEqual(told(both, swapped).gone, [first]);
+});
+
 test('--diff: what a password field holds is in neither the screen nor a hash', async () => {
   const field = (value) => noteWindow('', { node: { role: 'AXTextField', subrole: 'AXSecureTextField', desc: 'Password', value } });
   const [a, b] = await screens(field('one'), field('two'));
