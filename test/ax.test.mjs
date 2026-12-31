@@ -589,9 +589,12 @@ test('--diff: a date, a selection and a value nobody could read', async () => {
   assert.match(D.replyText(U.screenChanges(caret, one)), /selected 1 to 2/);
   assert.match(D.replyText(U.screenChanges(one, two)), /selected 1 to 3/);
   assert.equal(U.screenChanges(two, two).diff.same, true);
+  const [again] = await screens(marked({ end: 3, start: 1 }));
+  assert.equal(U.screenChanges(two, again).diff.same, true, 'the engine\'s key order is no change');
   assert.ok(U.screenChanges(p1, p2).diff.unshown, 'also in something the screen leaves out');
 
   const w = world();
+  w.E.state.trees[FINDER.pid] = noteWindow('x');
   const req = w.E.req;
   w.E.req = async (op, q) => { const x = await req(op, q); if (op === 'tree') delete x.all_values; return x; };
   const old = U.pack((await U.look({ ...w.opts })).view);

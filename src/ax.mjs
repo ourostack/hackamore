@@ -293,6 +293,9 @@ function hiddenText(n, e, { parentLabel, skipTitle = false, chars = true }) {
   };
 }
 
+// The engine's keys come in a new order each time it starts, and a different order would look like a change.
+const inOrder = (o) => Object.fromEntries(Object.entries(o).sort(([x], [y]) => (x < y ? -1 : 1)));
+
 // Raw engine windows (+ optional alert windows) → the screen's elements, each { i, ref, role, label, ... } plus a
 // hidden `at` ({ pid, p }) that only the Mac running the engine uses. Pure, so tests drive it with fixtures. `unshown`
 // lists what is on the screen but not in the elements, `unread` what holds something the engine couldn't read; `whole: false`
@@ -336,7 +339,7 @@ export function prune(windows, { pid = 0, max = MAX_ELEMENTS, scope = '', whole 
       if (n.enabled === false) e.enabled = false;
       if (n.focused) e.focused = true;
       if (n.selected) e.selected = true;
-      if (n.selection) e.selection = n.selection;
+      if (n.selection) e.selection = inOrder(n.selection);
       if (f) e.frame = f;
       if (can.length) e.can = can;
       if (n.rows) e.rows = n.rows; // a table or outline shows only its visible rows: scroll it for the rest
@@ -348,7 +351,7 @@ export function prune(windows, { pid = 0, max = MAX_ELEMENTS, scope = '', whole 
       out.push(e);
     } else if (visible) {
       const { rest } = hiddenText(n, null, { parentLabel, skipTitle: n === windows[0] && !scope && !n.whole?.title });
-      leaveOut(role, n.selection ? [...rest, ['selection', n.selection]] : rest);
+      leaveOut(role, n.selection ? [...rest, ['selection', inOrder(n.selection)]] : rest);
     }
     if (zero && !isWindow) return;
     // Landmarks name the path; unnamed plain containers don't, so a ref doesn't change when a group is added.
