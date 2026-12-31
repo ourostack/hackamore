@@ -102,11 +102,23 @@ function changesText(prev, next, p) {
   return changed.map((e) => `  ${p.dim(`#${e.i}`)} ${lastSeg(e.ref)}${e.value != null ? `  ${p.cyan(`= ${JSON.stringify(e.value)}`)}` : ''}`).join('\n');
 }
 
+// A --diff as a person reads it: what is new or differs, then what is gone.
+function diffText(d, p) {
+  const out = [];
+  if (d.focus) out.push(`  ${p.bold(d.focus)}`);
+  for (const e of d.put || []) out.push(`  ${lastSeg(e.ref)}${e.value != null ? `  ${p.cyan(`= ${JSON.stringify(e.value)}`)}` : ''}${e.focused ? `  ${p.cyan('focused')}` : ''}${e.selected ? `  ${p.cyan('selected')}` : ''}${e.enabled === false ? `  ${p.cyan('disabled')}` : ''}`);
+  for (const ref of d.del || []) out.push(`  ${p.dim(`gone: ${lastSeg(ref)}`)}`);
+  if (!out.length) out.push(p.dim(d.same ? '  the screen is the same' : '  no element changed'));
+  return out.join('\n');
+}
+
 // One reply as a person reads it: ls is the tree; do, batch and journey say what happened, then the screen after (or,
 // given the screen before, only what changed on it).
 export function replyText(reply, { p = paint({ color: false }), prev = null } = {}) {
   if (!reply || typeof reply !== 'object') return String(reply);
-  if (reply.state) return treeText(reply, { p });
+  const note = reply.no_diff ? p.dim(`  ${reply.no_diff}`) : null;
+  if (reply.state) return [note, treeText(reply, { p })].filter(Boolean).join('\n');
+  if (reply.diff) return diffText(reply.diff, p);
   const lines = [];
   for (const st of reply.steps || []) {
     const e = st.error;
@@ -118,8 +130,9 @@ export function replyText(reply, { p = paint({ color: false }), prev = null } = 
     lines.push(e ? `${p.red('✗')} ${e.code}: ${e.problem || ''}${e.fix ? `\n  ${p.dim(`fix: ${e.fix}`)}` : ''}` : `${p.green('✓')} ${reply.action || 'done'}${reply.on ? ` ${reply.on}` : ''}`);
   } else if (reply.error) lines.push(`  ${p.dim(`fix: ${reply.error.fix}`)}`);
   if (reply.recorded) lines.push(p.dim(`  recorded to ${reply.recorded.file}`));
+  if (note) lines.push(note);
   if (reply.screen?.state) lines.push(prev?.state && prev.state.window?.title === reply.screen.state.window?.title && prev.state.app?.name === reply.screen.state.app?.name ? changesText(prev, reply.screen, p) : treeText(reply.screen, { p }));
-  else if (reply.screen?.diff) lines.push(p.dim('  (the screen as a diff: run without --diff to see it as a tree)'));
+  else if (reply.screen?.diff) lines.push(diffText(reply.screen.diff, p));
   const ms = reply.e2e_ms ?? reply.timing?.e2e_ms;
   if (ms != null) lines.push(p.dim(`  ${ms} ms`));
   return lines.join('\n');

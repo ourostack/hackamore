@@ -82,3 +82,10 @@ test('--tty: the screen is a tree nested by frame, and a replay shows only what 
   assert.match(D.replyText({ ok: false, refused: 'input-invalid', message: "the input isn't JSON" }), /^✗ input-invalid: the input isn't JSON/);
   assert.match(D.replyText({ ok: false, error: { code: 'input-invalid', problem: 'nope', fix: 'use button[7]' } }), /✗ input-invalid: nope\n {2}fix: use button\[7\]/);
 });
+
+test('--tty --diff: what changed and what is gone, one line each, and why there was nothing to compare', () => {
+  const diff = { rev: 'b', since: 'a', put: [{ ref: 'w > statictext[Edit field]', value: '7' }], del: ['w > button[Old]'] };
+  assert.equal(D.replyText({ ok: true, action: 'click', on: 'button[7]', screen: { diff } }), ['✓ click button[7]', '  statictext[Edit field]  = "7"', '  gone: button[Old]'].join('\n'));
+  assert.equal(D.replyText({ diff: { rev: 'a', since: 'a', same: true } }), '  the screen is the same');
+  assert.match(D.replyText({ no_diff: 'no earlier screen was read here, so this is the whole screen.', ...view() }), /^ {2}no earlier screen was read here.*\nCalculator\n/);
+});

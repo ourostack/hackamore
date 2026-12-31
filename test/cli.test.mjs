@@ -122,3 +122,47 @@ test('cmdUiReins: ls, do and --record go through the transport, and a refusal ke
   assert.equal(out.at(-1).error.code, 'action-unavailable');
   assert.match(out.at(-1).error.fix, /use one of: click/);
 });
+
+// An engine in a file of its own, so each CLI call is a new process against the same made-up app: pressing 7 types it.
+const KEYPAD_ENGINE = `#!/usr/bin/env node
+const fs = require('fs'), path = require('path');
+const file = path.join(process.env.HOME, 'display');
+const APP = { name: 'Fixture', bundle: 'com.example.fixture', pid: 1, active: true };
+const display = () => { try { return fs.readFileSync(file, 'utf8'); } catch { return '0'; } };
+const buttons = Array.from({ length: 40 }, (_, n) => ({ p: 'w0.' + (n + 1), role: 'AXButton', title: 'Key ' + n, frame: [10 + (n % 8) * 30, 60 + Math.floor(n / 8) * 30, 25, 25], actions: ['AXPress'] }));
+require('readline').createInterface({ input: process.stdin }).on('line', (line) => {
+  const q = JSON.parse(line);
+  if (q.op === 'perform') fs.writeFileSync(file, '7');
+  const r = q.op === 'trust' ? { ax: true } : q.op === 'idle' ? { idle: 9999, locked: false, why: 'unlocked', now: Math.floor(Date.now() / 1000) }
+    : q.op === 'apps' ? { apps: [APP], front: APP } : q.op === 'front' ? { front: APP } : q.op === 'windows' ? { windows: [] } : q.op === 'menus' ? { menus: [] }
+    : q.op === 'tree' ? { windows: [{ p: 'w0', role: 'AXWindow', title: 'Keypad', frame: [0, 0, 400, 400], children: [{ p: 'w0.0', role: 'AXTextField', desc: 'Display', value: display(), frame: [10, 10, 200, 30] }, ...buttons] }] } : {};
+  process.stdout.write(JSON.stringify({ id: q.id, ok: true, ...r }) + '\\n');
+});
+`;
+
+test('--diff: compares with the screen an earlier command read, though every command is its own process', () => {
+  const home = tmp();
+  fs.writeFileSync(path.join(home, A.XRAY_MARKER), 'ok');
+  const engine = path.join(home, 'engine.cjs');
+  fs.writeFileSync(engine, KEYPAD_ENGINE, { mode: 0o755 });
+  const env = { ...process.env, HOME: home, HACKAMORE_CACHE: path.join(home, 'cache'), HACKAMORE_GATE_STATE: path.join(home, 'gate.json'), HACKAMORE_ENGINE_STUB: engine };
+  const run = (...args) => {
+    const r = spawnSync(process.execPath, [path.join(ROOT, 'bin/hackamore.mjs'), ...args], { encoding: 'utf8', env });
+    assert.equal(r.status, 0, `${args.join(' ')}: ${r.stdout}${r.stderr}`);
+    return { text: r.stdout, json: args.includes('--tty') ? null : JSON.parse(r.stdout) };
+  };
+  const first = run('ls', '--diff').json;
+  assert.match(first.no_diff, /no earlier screen was read here/, 'nothing to compare with is said, not hidden');
+  assert.equal(first.state.elements.length, 41);
+
+  const full = run('ls');
+  const pressed = run('do', 'click', '{"element":"button[Key 7]"}', '--diff');
+  assert.equal(pressed.json.no_diff, undefined);
+  assert.equal(pressed.json.screen.state, undefined, 'the whole screen is not sent');
+  assert.deepEqual(pressed.json.screen.diff.put.map((e) => [e.ref, e.value]), [['textfield[Display]', '7']], 'only the display changed');
+  assert.ok(pressed.text.length < full.text.length / 4, `${pressed.text.length} characters against ${full.text.length}`);
+
+  const same = run('ls', '--diff').json;
+  assert.deepEqual(Object.keys(same.diff).sort(), ['rev', 'same', 'since'], 'an unchanged screen is a line, not the screen');
+  assert.match(run('do', 'click', '{"element":"button[Key 7]"}', '--diff', '--tty').text, /the screen is the same/);
+});

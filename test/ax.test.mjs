@@ -497,6 +497,25 @@ test('client: callUi sends the held rev, applies the diff, and falls back to a f
   assert.equal(c.view.focus, 'Documents');
 });
 
+test('--diff: another app is never compared, and ticking context alone is no change', async () => {
+  const w = world();
+  const a = U.pack((await U.look({ ...w.opts })).view);
+  const ticked = { ...a, context: { ...a.context, as_of: 'later', ms: 99, person: { ...a.context.person, idle_s: 5 } } };
+  assert.deepEqual(U.screenChanges(a, ticked), { diff: { rev: a.rev, since: a.rev, same: true } });
+  assert.deepEqual(U.screenChanges(a, { ...a, context: { ...a.context, front: 'Mail' } }).diff.context, { front: 'Mail' });
+  const other = { ...a, rev: 'other', state: { ...a.state, app: { ...a.state.app, name: 'Mail' } } };
+  assert.match(U.screenChanges(a, other).why, /last screen read here was Finder, and this one is Mail/);
+  assert.match(U.screenChanges(a, { ...a, state: { ...a.state, layer: 'pixels' } }).why, /Finder \(pixels\)/);
+});
+
+test('--diff on the pixel layer: only the text that appeared', async () => {
+  const read = async (lines) => U.pack((await P.pixelLook({ driver: fakeDriver(), ocr: fakeOcr(lines), host: 'm' })).view);
+  const saved = { text: 'Saved', conf: 0.9, box: [900, 800, 60, 20] };
+  const { diff } = U.screenChanges(await read(LINES), await read([...LINES, saved]));
+  assert.deepEqual(diff.put.map((e) => e.ref), ['text[Saved]']);
+  assert.equal(diff.del, undefined);
+});
+
 // ---------- the pixel layer ----------
 
 function fakeDriver() {

@@ -513,6 +513,22 @@ export function applyDiff(prev, d) {
   return { focus: d.focus ?? prev.focus, path: d.path ?? prev.path, state, context: d.context ?? prev.context, actions, rev: d.rev };
 }
 
+// What `--diff` prints: `held` is the last screen this caller read, `next` the screen now, both packed. Each command is
+// its own process, so the comparison is made here, against the screen kept on disk, and never needs the Mac to
+// remember an earlier one. Context that ticks on every read (as_of, ms, the person's idle seconds) is left out.
+export function screenChanges(held, next) {
+  if (!held?.rev || !next?.rev) return { why: 'no earlier screen was read here' };
+  const what = (v) => `${v.state?.app?.name || 'no app'}${v.state?.layer === 'pixels' ? ' (pixels)' : ''}`;
+  if (what(held) !== what(next)) return { why: `the last screen read here was ${what(held)}, and this one is ${what(next)}` };
+  const { context: _c, ...d } = diffView(held, next);
+  const { as_of: _a, ms: _m, person: pp, ...before } = held.context || {};
+  const { as_of: _b, ms: _n, person: np, ...after } = next.context || {};
+  const context = {};
+  if (pp?.active !== np?.active) context.person = np ?? null;
+  for (const k of new Set([...Object.keys(before), ...Object.keys(after)])) if (!eq(before[k], after[k])) context[k] = after[k] ?? null;
+  return { diff: { ...d, ...(held.rev === next.rev ? { same: true } : {}), ...(Object.keys(context).length ? { context } : {}) } };
+}
+
 // ---------- reading this Mac (runs next to the engine) ----------
 
 export function installedApps(dirs = ['/Applications', '/System/Applications', '/System/Applications/Utilities', path.join(os.homedir(), 'Applications')]) {
@@ -1239,7 +1255,7 @@ export async function callUi(host, args, { transport = localTransport, timeoutMs
   if (j && j.screen && !view) { ({ r, j } = await go(null)); view = j ? expand(j.screen, null) : null; }
   if (view) writeScreen(host, view, dir);
   if (!j) return { name: host, via: r.via, exit: r.ok ? 1 : (r.exit || 1), reply: { ok: false, failed: 'action-failed', message: r.message || r.code || 'no reply from that Mac' } };
-  return { name: host, via: r.via, exit: j.code, reply: j.reply, view: view ? unpack(view) : null, wire: j.screen, server_ms: j.ms };
+  return { name: host, via: r.via, exit: j.code, reply: j.reply, view: view ? unpack(view) : null, held: cached, wire: j.screen, server_ms: j.ms };
 }
 
 // Pixel layer from a KVM, through housesitter: the pixels and keys go there, the gate and the focus checks still come
@@ -1302,22 +1318,30 @@ export async function cmdUiReins(sub, input, deps = {}) {
     st = a1 ? parse(a1, 'the steps') : { err: { ok: false, refused: 'input-invalid', path: '$', message: 'batch takes a JSON array of steps' } };
     if (st.err) { print(st.err); return 2; }
   }
+  // The KVM's screens don't pass through callUi, so they keep their own last screen for --diff.
+  const kvm = async (cmd, q) => {
+    const x = await viaKvm(host, cmd, q, transport, deps);
+    if (!x?.view) return x;
+    const held = readScreen(`${host}.kvm`);
+    writeScreen(`${host}.kvm`, pack(x.view));
+    return { ...x, held };
+  };
   const once = async () => {
     let x = null;
     if (sub === 'ls') {
-      x = remotePixels ? await viaKvm(host, 'ls', p, transport, deps) : null;
+      x = remotePixels ? await kvm('ls', p) : null;
       if (!x) x = await call(host, { cmd: 'ls', app: a1 || p.app, menus: p.menus, layer: p.layer === 'pixels' ? 'pixels' : 'ax' });
     } else if (sub === 'do') {
-      x = remotePixels ? await viaKvm(host, 'do', { ...p, action: a1, input: inp.v }, transport, deps) : null;
+      x = remotePixels ? await kvm('do', { ...p, action: a1, input: inp.v }) : null;
       if (!x) x = await call(host, { cmd: 'do', action: a1, input: inp.v, app: p.app, idle: p.idle, layer: p.layer === 'pixels' ? 'pixels' : 'ax' });
     } else {
-      x = remotePixels ? await viaKvm(host, 'batch', { ...p, steps: st.v }, transport, deps) : null;
+      x = remotePixels ? await kvm('batch', { ...p, steps: st.v }) : null;
       if (!x) x = await call(host, { cmd: 'batch', steps: st.v, app: p.app, idle: p.idle });
     }
     return x;
   };
   let r = await once();
-  if (sub === 'ls' && p.layer === 'auto' && r.view?.state?.layer === 'none' && (p.kvm || (deps.pixelDriver && remote))) { const k = await viaKvm(host, 'ls', p, transport, deps).catch(() => null); if (k) r = k; }
+  if (sub === 'ls' && p.layer === 'auto' && r.view?.state?.layer === 'none' && (p.kvm || (deps.pixelDriver && remote))) { const k = await kvm('ls', p).catch(() => null); if (k) r = k; }
   // Locked: nothing ran. The caller may unlock it (deps.onLocked) and have it tried once more. Only on this path, so
   // an unlocked Mac pays no extra round trip.
   if (sub !== 'ls' && r?.reply?.refused === 'screen-locked' && !(r.reply.steps || []).some((x) => x.ok) && deps.onLocked) {
@@ -1327,9 +1351,15 @@ export async function cmdUiReins(sub, input, deps = {}) {
   }
   const code = r.exit ?? r.code ?? 1;
   const timing = { via: r.via || (remotePixels ? 'kvm' : remote ? 'transport' : 'local'), e2e_ms: Date.now() - t0, server_ms: r.server_ms ?? null };
+  let diff = null, noDiff = {};
+  if (p.diff && r.view) {
+    const c = screenChanges(r.held, pack(r.view));
+    diff = c.diff ?? null;
+    if (!diff) noDiff = { no_diff: `${c.why}, so this is the whole screen. The next --diff compares with it.` };
+  }
   let out;
-  if (sub === 'ls') out = p.diff && r.wire?.diff ? { diff: r.wire.diff, ...timing } : r.view ? { ...r.view, timing } : { ...wireReply(r.reply, 'ls'), timing };
-  else out = { ...wireReply(r.reply, sub === 'do' ? a1 : 'batch'), ...timing, screen: p.diff && r.wire?.diff ? { diff: r.wire.diff } : r.view };
+  if (sub === 'ls') out = diff ? { diff, ...timing } : r.view ? { ...noDiff, ...r.view, timing } : { ...wireReply(r.reply, 'ls'), timing };
+  else out = { ...wireReply(r.reply, sub === 'do' ? a1 : 'batch'), ...timing, ...noDiff, screen: diff ? { diff } : r.view };
   if (code === 0 && p.record && sub !== 'ls') {
     const steps = sub === 'batch' ? st.v : [{ action: a1, input: inp.v }];
     for (const s of steps) {
