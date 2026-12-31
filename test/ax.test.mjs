@@ -76,7 +76,7 @@ function fakeEngine({ ax = true, apps = [FINDER, VAULT, SETTINGS], front = FINDE
         case 'apps': return { ok: true, apps, front };
         case 'front': return { ok: true, front };
         case 'windows': return { ok: true, windows };
-        case 'tree': return { ok: true, whole_text: true, windows: (typeof state.trees[a.pid] === 'function' ? state.trees[a.pid]() : state.trees[a.pid]) || [] };
+        case 'tree': return { ok: true, whole_text: true, all_values: true, windows: (typeof state.trees[a.pid] === 'function' ? state.trees[a.pid]() : state.trees[a.pid]) || [] };
         case 'menus': return { ok: true, menus: menus[a.pid] || [] };
         case 'idle': return { ok: true, idle: 300, locked: false, why: 'unlocked', now: 1000 };
         default: return { ok: true };
@@ -572,6 +572,41 @@ test('--diff: texts the screen leaves out count, and what no read can tell is sa
   const cut = await read();
   assert.match(U.screenChanges(cut, cut).diff.unsure, /more than one read covers/);
   assert.match(D.replyText(U.screenChanges(cut, cut)), /no change seen\n.*can't tell whether more changed/);
+});
+
+test('--diff: a date, a selection and a value nobody could read', async () => {
+  const picker = (value, more = {}) => noteWindow('milk', { more: [{ p: 'w0.1', role: 'AXDateTimeArea', desc: 'Due', value, frame: [0, 0, 90, 20], ...more }] });
+  const [a, b, blind] = await screens(picker('2027-03-04T09:00:00Z'), picker('2027-03-05T09:00:00Z'), picker(undefined, { unread: ['AXValue'] }));
+  assert.deepEqual(U.screenChanges(a, b).diff.put.map((e) => [e.ref, e.value]), [['datetimearea[Due]', '2027-03-05T09:00:00Z']]);
+  assert.deepEqual(Object.keys(U.screenChanges(a, a).diff).sort(), ['rev', 'same', 'since']);
+  const { diff } = U.screenChanges(blind, blind);
+  assert.equal(diff.same, undefined);
+  assert.match(diff.unsure, /datetimearea\[Due\]/);
+
+  const marked = (selection) => noteWindow('milk', { node: { role: 'AXTextArea', desc: 'Note', value: 'milk', selection } });
+  const page = (hash) => noteWindow('x', { more: [{ p: 'w0.1', role: 'AXGroup', frame: [0, 0, 90, 20], selection: { chars: 3, hash } }] });
+  const [caret, one, two, p1, p2] = await screens(marked({ start: 1, end: 1 }), marked({ start: 1, end: 2 }), marked({ start: 1, end: 3 }), page('a'), page('b'));
+  assert.match(D.replyText(U.screenChanges(caret, one)), /selected 1 to 2/);
+  assert.match(D.replyText(U.screenChanges(one, two)), /selected 1 to 3/);
+  assert.equal(U.screenChanges(two, two).diff.same, true);
+  assert.ok(U.screenChanges(p1, p2).diff.unshown, 'also in something the screen leaves out');
+
+  const w = world();
+  const req = w.E.req;
+  w.E.req = async (op, q) => { const x = await req(op, q); if (op === 'tree') delete x.all_values; return x; };
+  const old = U.pack((await U.look({ ...w.opts })).view);
+  assert.match(U.screenChanges(old, old).diff.unsure, /dates and selected text .*hackamore agent install/);
+});
+
+test('--diff: menu items that could not be read are not called gone', async () => {
+  const w = world({ menus: structuredClone(MENUS) });
+  w.E.state.trees[FINDER.pid] = noteWindow('x');
+  const read = async () => U.pack((await U.look({ ...w.opts, menuAgeMs: 0 })).view);
+  const full = await read();
+  w.E.req = ((req) => async (op, q) => { const x = await req(op, q); if (op === 'menus') x.menus = [x.menus[0], { p: 'm1', title: 'File', unread: true }]; return x; })(w.E.req);
+  const { diff } = U.screenChanges(full, await read());
+  assert.equal(diff.menus, undefined);
+  assert.equal(diff.same, undefined);
 });
 
 test('--diff: what a password field holds is in neither the screen nor a hash', async () => {

@@ -136,7 +136,7 @@ require('readline').createInterface({ input: process.stdin }).on('line', (line) 
   if (q.op === 'perform') fs.writeFileSync(file, fs.existsSync(file + '.next') ? fs.readFileSync(file + '.next', 'utf8') : '7');
   const r = q.op === 'trust' ? { ax: true } : q.op === 'idle' ? { idle: 9999, locked: false, why: 'unlocked', now: Math.floor(Date.now() / 1000) }
     : q.op === 'apps' ? { apps: [APP], front: APP } : q.op === 'front' ? { front: APP } : q.op === 'windows' ? { windows: [] } : q.op === 'menus' ? { menus: [{ p: 'm0', title: 'File', items: [{ p: 'm0.0', title: 'New' }, { p: 'm0.1', title: 'Undo', enabled: display() === '7' }] }] }
-    : q.op === 'tree' ? { whole_text: true, windows: [{ p: 'w0', role: 'AXWindow', title: 'Keypad', frame: [0, 0, 400, 400], children: [{ p: 'w0.0', role: 'AXTextField', desc: 'Display', ...sent(display()), frame: [10, 10, 200, 30] }, ...buttons] }] } : {};
+    : q.op === 'tree' ? { whole_text: true, all_values: true, windows: [{ p: 'w0', role: 'AXWindow', title: 'Keypad', frame: [0, 0, 400, 400], children: [{ p: 'w0.0', role: 'AXTextField', desc: 'Display', ...sent(display()), frame: [10, 10, 200, 30] }, ...buttons] }] } : {};
   process.stdout.write(JSON.stringify({ id: q.id, ok: true, ...r }) + '\\n');
 });
 `;

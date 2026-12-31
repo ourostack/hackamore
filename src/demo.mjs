@@ -93,12 +93,13 @@ export function treeText(view, { p = paint({ color: false }) } = {}) {
   return out.join('\n');
 }
 
-const shownValue = (e, p) => `${e.value != null ? `  ${p.cyan(`= ${JSON.stringify(e.value)}`)}` : ''}${e.whole_text ? `  ${p.dim(`(${e.whole_text.chars != null ? `${e.whole_text.chars} characters, ` : ''}not shown exactly)`)}` : ''}`;
+const selectionText = (s, p) => (!s ? '' : `  ${p.dim(s.start === undefined ? `(${s.chars} characters selected)` : s.start === s.end ? `(caret at ${s.start})` : `(selected ${s.start} to ${s.end}${s.parts ? `, in ${s.parts} parts` : ''})`)}`);
+const shownValue = (e, p) => `${e.value != null ? `  ${p.cyan(`= ${JSON.stringify(e.value)}`)}` : ''}${e.whole_text ? `  ${p.dim(`(${e.whole_text.chars != null ? `${e.whole_text.chars} characters, ` : ''}not shown exactly)`)}` : ''}${selectionText(e.selection, p)}`;
 const gone = (ref, p) => `  ${p.dim(`gone: ${lastSeg(ref)}`)}`;
 
 // What a person sees change between two screens: the elements that are new or differ, one line each, then what is gone.
 function changesText(prev, next, p) {
-  const key = (e) => JSON.stringify([e.ref, e.value ?? null, e.whole_text ?? null, e.enabled ?? true, e.focused ?? false, e.selected ?? false]);
+  const key = (e) => JSON.stringify([e.ref, e.value ?? null, e.whole_text ?? null, e.selection ?? null, e.enabled ?? true, e.focused ?? false, e.selected ?? false]);
   const was = prev.state?.elements || [], now = next.state?.elements || [];
   const before = new Set(was.map(key)), refs = new Set(now.map((e) => e.ref));
   const out = now.filter((e) => !before.has(key(e))).map((e) => `  ${p.dim(`#${e.i}`)} ${lastSeg(e.ref)}${shownValue(e, p)}`);
