@@ -184,6 +184,13 @@ test('cli: an unknown command is exit 2 with the fix, and bad JSON input is refu
   assert.equal(JSON.parse(w.stdout).reply.refused, 'input-invalid');
 });
 
+test('cli: a named app is named in the dry-run plan', () => {
+  const r = spawnSync(process.execPath, [path.join(ROOT, 'bin/hackamore.mjs'), 'batch', '[]', '--app', 'Calculator', '--dry-run'], { encoding: 'utf8' });
+  assert.equal(r.status, 0);
+  assert.match(r.stdout, /"Calculator", if it is running/);
+  assert.doesNotMatch(r.stdout, /front app/);
+});
+
 test('cmdUiReins: ls, do and --record go through the transport, and a refusal keeps its exit code', async () => {
   const sent = [];
   const view = { focus: 'Finder', path: ['mac', 'far', 'Finder'], state: { layer: 'ax', elements: [] }, context: {}, actions: [], rev: 'r1' };
@@ -206,4 +213,18 @@ test('cmdUiReins: ls, do and --record go through the transport, and a refusal ke
   assert.equal(await A.cmdUiReins('do', { action: 'nope', as: 'far' }, { transport, print }), 2);
   assert.equal(out.at(-1).error.code, 'action-unavailable');
   assert.match(out.at(-1).error.fix, /use one of: click/);
+});
+
+test('cmdUiReins: named reads never fall back to untargeted remote pixels', async () => {
+  let pixelCalled = false, output;
+  const code = await A.cmdUiReins('ls', { app: 'Calculator' }, {
+    transport: async () => { throw new Error('injected call should handle AX'); },
+    call: async () => ({ exit: 0, reply: { ok: true }, view: { state: { layer: 'none' } } }),
+    pixelDriver: async () => { pixelCalled = true; throw new Error('must not read the screen'); },
+    print: (value) => { output = value; },
+  });
+  assert.equal(code, 2);
+  assert.equal(output.error.code, 'app-target-unsupported');
+  assert.equal(pixelCalled, false);
+  assert.equal(output.state, undefined);
 });

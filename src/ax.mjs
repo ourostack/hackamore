@@ -569,6 +569,25 @@ export function pickApp(apps, want) {
   return apps.find((a) => (a.bundle || '').toLowerCase() === w) || apps.find((a) => a.name.toLowerCase() === w) || apps.find((a) => a.name.toLowerCase().startsWith(w)) || null;
 }
 
+function missingApp(app, apps, installed) {
+  const distance = (a, b) => {
+    let row = Array.from({ length: b.length + 1 }, (_, i) => i);
+    for (const [i, c] of [...a].entries()) {
+      const next = [i + 1];
+      for (let j = 0; j < b.length; j++) next.push(Math.min(next[j] + 1, row[j + 1] + 1, row[j] + (c === b[j] ? 0 : 1)));
+      row = next;
+    }
+    return row[b.length];
+  };
+  const installedName = installed.find((name) => name.toLowerCase() === String(app).toLowerCase());
+  const nearest = apps.map((a) => ({ name: a.name, d: distance(String(app).toLowerCase(), a.name.toLowerCase()) })).sort((a, b) => a.d - b.d)[0];
+  const command = `hackamore do open_app '${JSON.stringify({ app: installedName || app }).replace(/'/g, "'\\''")}'`;
+  const fix = installedName || !nearest || nearest.d > 2
+    ? `open it with ${command}, then try again`
+    : `use the running app ${JSON.stringify(nearest.name)}, or open the intended app with ${command}`;
+  return { ok: false, refused: 'app-not-running', message: `${app} isn't running. Fix: ${fix}` };
+}
+
 export const promptDecisionsFor = () => loadConfig().prompt_decisions;
 export const secretRulesFor = () => loadConfig().secret_rules;
 // What type_secret may name on the accessibility layer: the plain items and the scoped ones.
@@ -630,7 +649,7 @@ export async function look({ app = null, menus = true, host = 'local', me = null
   const gv = G.ownedVerdict(gm, gateState ? gateState() : G.loadState());
   const gate = { ...gv, idle: gm.idle };
   // The app list changes rarely; the front app is one cheap call every time.
-  if (!cache.apps || now - cache.appsAt > 2000) { cache.apps = await E.req('apps'); cache.appsAt = now; }
+  if (app || !cache.apps || now - cache.appsAt > 2000) { cache.apps = await E.req('apps'); cache.appsAt = now; }
   const frontR = await E.req('front');
   const winsR = await E.req('windows');
   const apps = [...(cache.apps.apps || [])];
@@ -651,8 +670,11 @@ export async function look({ app = null, menus = true, host = 'local', me = null
     const pid = Number(String(spawnSync('/usr/bin/pgrep', ['-x', app], { encoding: 'utf8', timeout: 2000 }).stdout || '').split('\n')[0]);
     if (pid > 0) apps.push({ pid, name: app, accessory: true, windows: [] });
   }
-  const target = pickApp(apps, app) || front;
-  if (app && !pickApp(apps, app)) base.errors.push(`${app} isn't running; showing the frontmost app`);
+  const target = app ? pickApp(apps, app) : front;
+  if (app && !target) {
+    const refusal = missingApp(app, apps, inst);
+    return finish(uiScreen({ ...base, layer: 'ax', ax: { trusted: true, engine: trust.engine }, note: refusal.message }), { elements: [], menuMap: new Map(), target: null, refusal });
+  }
   const prot0 = protection(target);
   const elements = [];
   let dropped = 0, window = null, truncated = false, prot = prot0, menuItems = [], menuMap = new Map();
@@ -817,19 +839,20 @@ export async function act(action, input = {}, opts = {}) {
   const G = await import('./gate.mjs');
   const T0 = Date.now();
   const ms = {};
-  const target = input.app || app;
+  const target = action === 'open_app' ? app : input.app || app;
   const lookOpts = { host, me, eng: E, gateRead, gateState, installed, cache };
   // The screen we act on: the last look if it is this app's and fresh (a batch's previous step, or the ls just
   // before), otherwise a new one. A stale path is caught below and read again.
   const fresh = async () => look({ ...lookOpts, app: target });
   let L = cache.last;
   const front = L ? (await E.req('front')).front : null;
-  const usable = L && Date.now() - L.at < 5000 && L.front?.pid === front?.pid && (!target || pickApp(L.apps, target)?.pid === L.target?.pid);
+  const usable = !target && L && !L.refusal && Date.now() - L.at < 5000 && L.front?.pid === front?.pid;
   if (!usable) L = await fresh();
   ms.read = Date.now() - T0;
   const refuse = (refused, message, extra = {}) => ({ code: 2, L, reply: { ok: false, refused, message, ...extra } });
   if (L.view.state.layer === 'none') return refuse('permission-missing', `no accessibility permission on this Mac. Fix: ${PERMISSION_FIX}.`);
-  const reqApp = target ? pickApp(L.apps || [], target) : null;
+  if (L.refusal) return { code: 2, L, reply: L.refusal };
+  const reqApp = pickApp(L.apps || [], input.app || target);
   if ((action === 'open_app' || action === 'activate') && input.app) {
     const p = PROTECTED.find((x) => x.name === input.app || x.match.test(reqApp?.bundle || ''));
     if (p && !p.read) return refuse('app-protected', `${input.app}: ${p.why}`);
@@ -994,6 +1017,13 @@ export async function act(action, input = {}, opts = {}) {
 // on the screen), which names an element the way `element` does (ref, label or #index), so a condition survives
 // the indexes moving as a screen fills in. A value with line breaks matches as it is, or with each break written as a
 // space: journeys saved before values kept their breaks have it that way.
+const visibleText = (s) => String(s).replace(/[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '');
+const visibleElement = (elements, name) => {
+  const found = findElement(elements, name);
+  if (!found.error) return found;
+  return findElement(elements.map((e) => ({ ...e, ref: visibleText(e.ref ?? ''), full: visibleText(e.full ?? ''), label: e.label == null ? e.label : visibleText(e.label) })), visibleText(name));
+};
+
 export function uiHolds(until, L, holds) {
   if (!until) return true;
   const plain = {};
@@ -1001,7 +1031,7 @@ export function uiHolds(until, L, holds) {
     // "$contains": "<text>": the screen shows it (a label or value, OCR's lines on the pixel layer). Case and
     // symbols count, so a typed field can be checked character for character.
     if (k === '$contains') {
-      const norm = (t) => String(t ?? '').replace(/\s+/g, ' ').trim();
+      const norm = (t) => visibleText(t ?? '').replace(/\s+/g, ' ').trim();
       const w = norm(want);
       const texts = (L.elements || []).flatMap((e) => [e.label, e.flat ?? e.value]).filter((t) => t != null).map(norm).filter(Boolean);
       if (!(texts.some((t) => t.includes(w)) || texts.join(' ').includes(w))) return false;
@@ -1009,15 +1039,38 @@ export function uiHolds(until, L, holds) {
     }
     if (!k.startsWith('@')) { plain[k] = want; continue; }
     const m = k.slice(1).match(/^(.*?)(?:\.(value|label|enabled|focused|selected|role|frame))?$/);
-    const f = findElement(L.elements || [], m[1]);
+    const f = visibleElement(L.elements || [], m[1]);
     const got = !m[2] ? !f.error : f.error ? undefined : m[2] === 'enabled' ? f.e.enabled !== false : m[2] === 'focused' || m[2] === 'selected' ? Boolean(f.e[m[2]]) : f.e[m[2]];
-    if (JSON.stringify(got) !== JSON.stringify(want) && !(m[2] === 'value' && f.e?.flat !== undefined && f.e.flat === want)) return false;
+    const comparable = (v) => typeof v === 'string' ? visibleText(v) : v;
+    if (JSON.stringify(comparable(got)) !== JSON.stringify(comparable(want)) && !(m[2] === 'value' && f.e?.flat !== undefined && comparable(f.e.flat) === comparable(want))) return false;
   }
   if (holds(plain, L.view)) return true;
   if (!(L.elements || []).some((e) => e.flat !== undefined)) return false;
   const elements = (L.view.state?.elements || []).map((e, i) => (L.elements[i]?.flat === undefined ? e : { ...e, value: L.elements[i].flat }));
   const oneLine = { ...L.view, state: { ...L.view.state, elements } };
   return Object.entries(plain).every(([k, want]) => holds({ [k]: want }, L.view) || holds({ [k]: want }, oneLine));
+}
+
+export function untilMessage(until, L, holds) {
+  const [key, want] = Object.entries(until).find(([k, v]) => !uiHolds({ [k]: v }, L, holds)) || [];
+  let observed;
+  if (key === '$contains') {
+    const texts = (L.elements || []).flatMap((e) => [e.label, e.value]).filter((v) => typeof v === 'string').slice(0, 8).map((v) => v.slice(0, 120));
+    observed = `the screen showed ${texts.length ? JSON.stringify(texts) : 'no text'}`;
+  } else if (key?.startsWith('@')) {
+    const m = key.slice(1).match(/^(.*?)(?:\.(value|label|enabled|focused|selected|role|frame))?$/);
+    const f = visibleElement(L.elements || [], m[1]);
+    if (f.error) observed = f.error;
+    else if (!m[2]) observed = `${m[1]} is present`;
+    else {
+      const got = m[2] === 'enabled' ? f.e.enabled !== false : m[2] === 'focused' || m[2] === 'selected' ? Boolean(f.e[m[2]]) : f.e[m[2]];
+      observed = got == null ? `${m[1]} has no ${m[2]}` : `${key} was ${JSON.stringify(got)}`;
+    }
+  } else {
+    const got = key?.split('.').reduce((o, k) => o == null ? undefined : o[k], L.view);
+    observed = `${key} was ${got === undefined ? 'absent' : JSON.stringify(got)}`;
+  }
+  return `until ${key} expected ${JSON.stringify(want)}; ${observed}. Earlier steps may have run. Fix: inspect the screen with hackamore ls and adjust the condition`;
 }
 
 // Many steps in one call: each { action, input, app?, until?, timeout_ms? }, or only { until } to wait. A step's
@@ -1028,6 +1081,10 @@ export async function batch(steps, opts = {}) {
   const t0 = Date.now();
   const results = [];
   let L = null, code = 0, reply = null;
+  if (opts.app) {
+    L = await look({ ...opts, eng: E });
+    if (L.refusal) return { code: 2, L, reply: { ...L.refusal, steps: results, ms: Date.now() - t0 } };
+  }
   for (const [n, s] of (steps || []).entries()) {
     const ts = Date.now();
     if (s.action) {
@@ -1039,13 +1096,17 @@ export async function batch(steps, opts = {}) {
     }
     if (s.until) {
       const end = Date.now() + (s.timeout_ms ?? 2000);
-      L = L || (await look({ ...opts, eng: E, app: s.app || opts.app }));
+      const target = s.app || opts.app;
+      if (!L || (target && pickApp(L.apps || [], target)?.pid !== L.target?.pid)) L = await look({ ...opts, eng: E, app: target });
+      if (L.refusal) { code = 2; reply = L.refusal; break; }
       const ok = (x) => uiHolds(s.until, x, holds);
-      while (!ok(L) && Date.now() < end) { await sleep(20); L = await look({ ...opts, eng: E, app: s.app || opts.app }); }
+      while (!ok(L) && Date.now() < end) { await sleep(20); L = await look({ ...opts, eng: E, app: target }); if (L.refusal) break; }
+      if (L.refusal) { code = 2; reply = L.refusal; break; }
       if (!ok(L)) {
         code = 1;
-        results.push({ n, until: s.until, ok: false, failed: 'until-not-met', ms: Date.now() - ts });
-        reply = { ok: false, failed: 'until-not-met', step: n, until: s.until };
+        const message = untilMessage(s.until, L, holds);
+        results.push({ n, until: s.until, ok: false, failed: 'until-not-met', message, ms: Date.now() - ts });
+        reply = { ok: false, failed: 'until-not-met', message, step: n, until: s.until };
         break;
       }
       if (!s.action) results.push({ n, until: s.until, ok: true, ms: Date.now() - ts });
@@ -1157,6 +1218,7 @@ export async function busHandler(a = {}, { me = null, ...ctx } = {}) {
   try {
     if (a.cmd === 'gate') return out(0, { ok: true, gate: await gateMachine(await engine()) });
     if (a.layer === 'pixels') {
+      if (a.app || a.input?.app || (Array.isArray(a.steps) && a.steps.some((s) => s?.app || s?.input?.app))) return out(2, pixelAppRefusal());
       const P = await import('./pixels.mjs');
       const E = await engine();
       const drv = await P.localDriver(E);
@@ -1170,13 +1232,17 @@ export async function busHandler(a = {}, { me = null, ...ctx } = {}) {
     if (a.cmd === 'windows') { const r = await appWindows(await engine(), a.bundle); return out(r.ok ? 0 : 1, r); }
     if (a.cmd === 'place') { const r = await placeWindows(await engine(), a.bundle, a.windows || []); return out(r.ok ? 0 : 1, r); }
     const common = { app: a.app, idleMin: a.idle || 90, me, host: a.host || me || 'local', ours: a.ours ?? null, ...ctx };
-    if (a.cmd === 'ls') { const L = await look({ ...common, menus: a.menus !== false }); return out(0, { ok: true }, L.view); }
-    if (a.cmd === 'do') { const r = await act(a.action, a.input || {}, common); return out(r.code, r.reply, r.L?.view); }
-    if (a.cmd === 'batch') { const r = await batch(a.steps || [], common); return out(r.code, r.reply, r.L?.view); }
+    if (a.cmd === 'ls') { const L = await look({ ...common, menus: a.menus !== false }); return L.refusal ? out(2, L.refusal) : out(0, { ok: true }, L.view); }
+    if (a.cmd === 'do') { const r = await act(a.action, a.input || {}, common); return out(r.code, r.reply, r.L?.refusal ? null : r.L?.view); }
+    if (a.cmd === 'batch') { const r = await batch(a.steps || [], common); return out(r.code, r.reply, r.L?.refusal ? null : r.L?.view); }
     return out(2, { ok: false, refused: 'input-invalid', path: '$.cmd', message: 'cmd is ls, do or batch' });
   } catch (e) {
     return out(1, { ok: false, failed: 'action-failed', message: e.message });
   }
+}
+
+function pixelAppRefusal() {
+  return { ok: false, refused: 'app-target-unsupported', message: 'the pixel layer cannot target a named app. Fix: use --layer ax without --kvm to target an app through the accessibility layer' };
 }
 
 // ---------- Reins' reply shape ----------
@@ -1327,8 +1393,12 @@ export async function cmdUiReins(sub, input, deps = {}) {
     st = a1 ? parse(a1, 'the steps') : { err: { ok: false, refused: 'input-invalid', path: '$', message: 'batch takes a JSON array of steps' } };
     if (st.err) { print(st.err); return 2; }
   }
+  const namedTarget = (sub === 'ls' ? a1 : p.app) || inp?.v?.app || (Array.isArray(st?.v) && st.v.some((s) => s?.app || s?.input?.app));
   const once = async () => {
     let x = null;
+    if ((remotePixels || p.layer === 'pixels') && namedTarget) {
+      return { code: 2, reply: pixelAppRefusal() };
+    }
     if (sub === 'ls') {
       x = remotePixels ? await viaKvm(host, 'ls', p, transport, deps) : null;
       if (!x) x = await call(host, { cmd: 'ls', app: a1 || p.app, menus: p.menus, layer: p.layer === 'pixels' ? 'pixels' : 'ax' });
@@ -1342,7 +1412,10 @@ export async function cmdUiReins(sub, input, deps = {}) {
     return x;
   };
   let r = await once();
-  if (sub === 'ls' && p.layer === 'auto' && r.view?.state?.layer === 'none' && (p.kvm || (deps.pixelDriver && remote))) { const k = await viaKvm(host, 'ls', p, transport, deps).catch(() => null); if (k) r = k; }
+  if (sub === 'ls' && p.layer === 'auto' && r.view?.state?.layer === 'none' && (p.kvm || (deps.pixelDriver && remote))) {
+    if (namedTarget) r = { code: 2, reply: pixelAppRefusal() };
+    else { const k = await viaKvm(host, 'ls', p, transport, deps).catch(() => null); if (k) r = k; }
+  }
   // Locked: nothing ran. The caller may unlock it (deps.onLocked) and have it tried once more. Only on this path, so
   // an unlocked Mac pays no extra round trip.
   if (sub !== 'ls' && r?.reply?.refused === 'screen-locked' && !(r.reply.steps || []).some((x) => x.ok) && deps.onLocked) {

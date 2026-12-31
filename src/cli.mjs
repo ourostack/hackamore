@@ -121,7 +121,7 @@ export async function main(argv, { print: out = (o) => console.log(JSON.stringif
   if (parsed.kind === 'help') return runCli(cli, args, kitIo());
   const { input } = parsed;
   const name = parsed.command.name;
-  if (input['dry-run'] === true) return plan(name, args, print);
+  if (input['dry-run'] === true) return plan(name, args, print, ['ls', 'do', 'batch'].includes(name) ? input.app : null);
   if (name === 'demo') {
     const file = input.session || DEFAULT_SESSION;
     try { return await playSession(file, { json: parsed.json }); } catch (e) {
@@ -183,8 +183,8 @@ async function drive(name, input, print, transport) {
   return A.cmdUiReins('batch', { ...input, steps: JSON.stringify(steps) }, { print, transport });
 }
 
-function plan(name, args, print) {
-  const o = planOutcome(name);
+function plan(name, args, print, app = null) {
+  const o = planOutcome(name, app);
   if (args.includes('--json')) print(o); else console.log(outcomeText(o, 'hackamore'));
   return 0;
 }

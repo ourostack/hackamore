@@ -42,7 +42,7 @@ hackamore do click '{"element":"button[7]"}'
 hackamore batch '[{"action":"click","input":{"element":"button[7]"}},
                   {"action":"click","input":{"element":"button[Multiply]"}},
                   {"action":"click","input":{"element":"button[6]"}},
-                  {"action":"click","input":{"element":"button[Equals]"},"until":{"@Edit field.value":"42"}}]'
+                  {"action":"click","input":{"element":"button[Equals]"},"until":{"$contains":"42"}}]' --app Calculator
 ```
 
 - **The screen is state.** The front app and window, any alert on top, and a pruned tree: roles, labels, values, enabled, focused, frames. Addresses are role and label paths (`toolbar > button[Back]`), so a recorded journey replays after the window moves.
