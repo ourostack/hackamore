@@ -116,7 +116,10 @@ export function replyText(reply, { p = paint({ color: false }), prev = null } = 
   if (!reply.steps) {
     const e = reply.error || (reply.ok === false ? { code: reply.refused || reply.failed || 'failed', problem: reply.message || '' } : null);
     lines.push(e ? `${p.red('✗')} ${e.code}: ${e.problem || ''}${e.fix ? `\n  ${p.dim(`fix: ${e.fix}`)}` : ''}` : `${p.green('✓')} ${reply.action || 'done'}${reply.on ? ` ${reply.on}` : ''}`);
-  } else if (reply.error) lines.push(`  ${p.dim(`fix: ${reply.error.fix}`)}`);
+  } else if (reply.error) {
+    if (!(reply.steps || []).some((st) => st.error)) lines.push(`${p.red('✗')} ${reply.error.code}: ${reply.error.problem}`);
+    if (reply.error.fix) lines.push(`  ${p.dim(`fix: ${reply.error.fix}`)}`);
+  }
   if (reply.recorded) lines.push(p.dim(`  recorded to ${reply.recorded.file}`));
   if (reply.screen?.state) lines.push(prev?.state && prev.state.window?.title === reply.screen.state.window?.title && prev.state.app?.name === reply.screen.state.app?.name ? changesText(prev, reply.screen, p) : treeText(reply.screen, { p }));
   else if (reply.screen?.diff) lines.push(p.dim('  (the screen as a diff: run without --diff to see it as a tree)'));

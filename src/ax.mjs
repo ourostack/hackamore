@@ -1055,15 +1055,17 @@ export function untilMessage(until, L, holds) {
   const [key, want] = Object.entries(until).find(([k, v]) => !uiHolds({ [k]: v }, L, holds)) || [];
   let observed;
   if (key === '$contains') {
-    const texts = (L.elements || []).flatMap((e) => [e.label, e.value]).filter((v) => typeof v === 'string').slice(0, 8);
+    const texts = (L.elements || []).flatMap((e) => [e.label, e.value]).filter((v) => typeof v === 'string').slice(0, 8).map((v) => v.slice(0, 120));
     observed = `the screen showed ${texts.length ? JSON.stringify(texts) : 'no text'}`;
   } else if (key?.startsWith('@')) {
     const m = key.slice(1).match(/^(.*?)(?:\.(value|label|enabled|focused|selected|role|frame))?$/);
     const f = visibleElement(L.elements || [], m[1]);
     if (f.error) observed = f.error;
     else if (!m[2]) observed = `${m[1]} is present`;
-    else if (f.e[m[2]] == null) observed = `${m[1]} has no ${m[2]}`;
-    else observed = `${key} was ${JSON.stringify(f.e[m[2]])}`;
+    else {
+      const got = m[2] === 'enabled' ? f.e.enabled !== false : m[2] === 'focused' || m[2] === 'selected' ? Boolean(f.e[m[2]]) : f.e[m[2]];
+      observed = got == null ? `${m[1]} has no ${m[2]}` : `${key} was ${JSON.stringify(got)}`;
+    }
   } else {
     const got = key?.split('.').reduce((o, k) => o == null ? undefined : o[k], L.view);
     observed = `${key} was ${got === undefined ? 'absent' : JSON.stringify(got)}`;
@@ -1231,8 +1233,8 @@ export async function busHandler(a = {}, { me = null, ...ctx } = {}) {
     if (a.cmd === 'place') { const r = await placeWindows(await engine(), a.bundle, a.windows || []); return out(r.ok ? 0 : 1, r); }
     const common = { app: a.app, idleMin: a.idle || 90, me, host: a.host || me || 'local', ours: a.ours ?? null, ...ctx };
     if (a.cmd === 'ls') { const L = await look({ ...common, menus: a.menus !== false }); return L.refusal ? out(2, L.refusal) : out(0, { ok: true }, L.view); }
-    if (a.cmd === 'do') { const r = await act(a.action, a.input || {}, common); return out(r.code, r.reply, r.L?.view); }
-    if (a.cmd === 'batch') { const r = await batch(a.steps || [], common); return out(r.code, r.reply, r.L?.view); }
+    if (a.cmd === 'do') { const r = await act(a.action, a.input || {}, common); return out(r.code, r.reply, r.L?.refusal ? null : r.L?.view); }
+    if (a.cmd === 'batch') { const r = await batch(a.steps || [], common); return out(r.code, r.reply, r.L?.refusal ? null : r.L?.view); }
     return out(2, { ok: false, refused: 'input-invalid', path: '$.cmd', message: 'cmd is ls, do or batch' });
   } catch (e) {
     return out(1, { ok: false, failed: 'action-failed', message: e.message });
@@ -1240,7 +1242,7 @@ export async function busHandler(a = {}, { me = null, ...ctx } = {}) {
 }
 
 function pixelAppRefusal() {
-  return { ok: false, refused: 'app-target-unsupported', message: 'the pixel layer cannot target a named app. Fix: use --layer ax without --kvm to target an app' };
+  return { ok: false, refused: 'app-target-unsupported', message: 'the pixel layer cannot target a named app. Fix: omit --kvm and use the accessibility layer to target an app' };
 }
 
 // ---------- Reins' reply shape ----------

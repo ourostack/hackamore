@@ -538,7 +538,7 @@ test('named apps: missing targets are refused before reading or acting on the fr
   assert.ok(!stale.E.calls.some(([op]) => op === 'key'));
   const pixel = await U.busHandler({ cmd: 'do', layer: 'pixels', app: 'TextEdit', action: 'type_text', input: { text: 'wrong app' } }, w.opts);
   assert.equal(pixel.exit, 2);
-  assert.match(JSON.parse(pixel.stdout).reply.message, /--layer ax/);
+  assert.match(JSON.parse(pixel.stdout).reply.message, /accessibility layer/);
   let called = false, output;
   const code = await U.cmdUiReins('batch', { kvm: 'example', steps: '[{"app":"TextEdit","action":"press_key","input":{"key":"return"}}]' }, {
     call: async () => { called = true; }, print: (o) => { output = o; },
