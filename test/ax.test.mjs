@@ -97,7 +97,7 @@ function world({ idle = 300, locked = false, gateStateInit = null, ...eo } = {})
     opts: {
       eng: E, host: 'testmac', me: 'testmac', cache: Object.assign(U.newCache(), { secrets: [] }),
       gateRead: () => m, gateState: () => gs, gateIO: { load: () => gs, save: (s) => { gs = s; saved.push(s); } },
-      installed: () => new Map([['Finder', '/System/Library/CoreServices/Finder.app'], ['Example Vault', '/Applications/Example Vault.app'], ['TextEdit', '/System/Applications/TextEdit.app']]),
+      installed: () => new Map([['Finder', '/System/Library/CoreServices/Finder.app'], ['Example Vault', '/Applications/Example Vault.app'], ['TextEdit', '/System/Applications/TextEdit.app'], ['Example Editor', '/Applications/Example Editor.app']]),
     },
   };
 }
@@ -510,7 +510,7 @@ test('batch: a form fill is one call; until is checked on the Mac; it stops at t
 });
 
 test('named apps: missing targets are refused before reading or acting on the front app', async () => {
-  for (const app of ['Findre', 'TextEdit']) {
+  for (const app of ['Findre', 'Example Editor']) {
     const w = world();
     const read = await U.busHandler({ cmd: 'ls', app }, w.opts);
     assert.equal(read.exit, 2);
@@ -527,10 +527,10 @@ test('named apps: missing targets are refused before reading or acting on the fr
     assert.ok(!w.E.calls.some(([op]) => ['tree', 'type', 'perform', 'click'].includes(op)));
   }
   const w = world();
-  const opened = await U.act('open_app', { app: 'TextEdit' }, { ...w.opts, settleMode: 'none' });
+  const opened = await U.act('open_app', { app: 'Example Editor' }, { ...w.opts, settleMode: 'none' });
   assert.equal(opened.code, 0);
   assert.ok(w.E.calls.some(([op]) => op === 'open'));
-  const override = await U.batch([{ app: 'TextEdit', until: { focus: 'Finder' }, timeout_ms: 0 }], { ...w.opts, app: 'Finder' });
+  const override = await U.batch([{ app: 'Example Editor', until: { focus: 'Finder' }, timeout_ms: 0 }], { ...w.opts, app: 'Finder' });
   assert.equal(override.reply.refused, 'app-not-running');
   const apps = [FINDER, SETTINGS];
   const stale = world({ apps });
