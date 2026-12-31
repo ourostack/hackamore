@@ -220,6 +220,14 @@ export function engineDown(E, t = {}) {
   const fix = `run it again once this Mac is less busy; if it still doesn't answer, ${agent ? 'restart the agent: hackamore agent install --force' : `delete ${path.join(CACHE, 'ax-engine-*')} and the next command builds it again`}`;
   return Object.assign(new Error(`${who} ${how}. Fix: ${fix}`), { engineDown: true });
 }
+// What to say when a list the engine was asked for didn't come. An app missing from an unread list may well be running.
+const listRead = (reply, key) => reply.ok !== false && !reply.unread && Array.isArray(reply[key]);
+function listUnread(E, what, reply) {
+  const why = [reply.error, reply.message].filter(Boolean).join(': ') || 'no list in its answer';
+  const restart = E.kind === 'agent' || E.agentSilent ? "; if it still doesn't, restart the agent: hackamore agent install --force" : '';
+  return Object.assign(new Error(`the Mac engine didn't answer with the ${what} list (${why}). Fix: run it again once this Mac is less busy${restart}`), { engineDown: true });
+}
+
 // The engine's word on its permissions; throws when it has none to give.
 export async function trustOf(E) {
   const t = await E.req('trust');
@@ -994,7 +1002,11 @@ export async function look({ app = null, menus = true, host = 'local', me = null
   // The app list changes rarely; the front app is one cheap call every time.
   const errors = [];
   const answer = (what, r) => { if (r.ok === false || r.unread) errors.push(`${what}: ${r.error || 'not all of it could be read'}${r.message ? ` (${r.message})` : ''}`); return r; };
-  const askApps = async () => { cache.apps = answer('apps', await E.req('apps')); cache.appsAt = cache.apps.ok === false ? 0 : now; };
+  const askApps = async () => {
+    cache.apps = answer('apps', await E.req('apps')); cache.appsAt = cache.apps.ok === false ? 0 : now;
+    // A named app is looked up in this list, with the bundle its protection goes by: without the list, stop here.
+    if (app && !listRead(cache.apps, 'apps')) throw listUnread(E, 'app', cache.apps);
+  };
   if (app || !cache.apps || now - cache.appsAt > 2000) await askApps();
   const frontR = answer('front', await E.req('front'));
   const winsR = answer('windows', await E.req('windows'));
@@ -1018,6 +1030,8 @@ export async function look({ app = null, menus = true, host = 'local', me = null
   }
   const target = app ? pickApp(apps, app) : front;
   if (app && !target) {
+    // menu-bar apps are only in the window list
+    if (!listRead(winsR, 'windows')) throw listUnread(E, 'window', winsR);
     const refusal = missingApp(app, apps, inst);
     return finish(uiScreen({ ...base, layer: 'ax', ax: { trusted: true, engine: trust.engine }, note: refusal.message }), { elements: [], menuMap: new Map(), target: null, refusal });
   }
@@ -1561,7 +1575,8 @@ export async function secureInput({ exec = run } = {}) {
 // An app restarted by a tool must come back where the person keeps it: same display, frame and full-screen state.
 export async function appWindows(E, bundle) {
   const a = await E.req('apps');
-  const app = (a.apps || []).find((x) => x.bundle === bundle);
+  if (!listRead(a, 'apps')) return { ok: false, error: a.error || 'apps-unread', message: listUnread(E, 'app', a).message, bundle };
+  const app = a.apps.find((x) => x.bundle === bundle);
   if (!app) return { ok: false, error: 'not-running', bundle };
   const r = await E.req('appwindows', { pid: app.pid });
   return { ok: !!r.ok, pid: app.pid, windows: r.windows || [] };

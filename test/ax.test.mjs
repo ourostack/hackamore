@@ -510,6 +510,39 @@ test('batch: a form fill is one call; until is checked on the Mac; it stops at t
   assert.equal(unmet.reply.failed, 'until-not-met');
 });
 
+test('named apps: an engine that answers trust and then nothing is not an app that is not running', async () => {
+  const mute = { ok: false, error: 'engine-timeout', message: 'apps took over 5000 ms' };
+  const fail = { apps: mute, front: mute, windows: mute, tree: mute };
+  const acted = (w) => w.E.calls.some(([op]) => ['tree', 'type', 'perform', 'click', 'key', 'open', 'raise'].includes(op));
+  for (const args of [{ cmd: 'ls' }, { cmd: 'do', action: 'press_key', input: { key: 'cmd+w' } }, { cmd: 'batch', steps: [{ action: 'press_key', input: { key: 'cmd+w' } }] }]) {
+    const w = world({ fail });
+    const r = await U.busHandler({ ...args, app: 'Finder' }, w.opts);
+    const { reply } = JSON.parse(r.stdout);
+    assert.deepEqual([r.exit, reply.failed, reply.refused], [1, 'action-failed', undefined], args.cmd);
+    assert.match(reply.message, /didn't answer with the app list \(engine-timeout: apps took over 5000 ms\)\. Fix: run it again/, args.cmd);
+    assert.equal(acted(w), false, args.cmd);
+  }
+  const w = world({ fail });
+  assert.deepEqual(await U.appWindows(w.E, 'com.apple.finder'), { ok: false, error: 'engine-timeout', message: "the Mac engine didn't answer with the app list (engine-timeout: apps took over 5000 ms). Fix: run it again once this Mac is less busy", bundle: 'com.apple.finder' });
+});
+
+test('named apps: a menu-bar app is not called absent when the window list was not read', async () => {
+  for (const windows of [{ ok: false, error: 'engine-timeout' }, { ok: true, windows: [], unread: true }]) {
+    const w = world({ fail: { windows } });
+    await assert.rejects(U.look({ ...w.opts, app: 'Example Editor' }), /didn't answer with the window list/);
+    // an app the app list has needs no window list to be found
+    assert.equal((await U.look({ ...w.opts, app: 'Finder' })).refusal, undefined);
+  }
+});
+
+test('named apps: when the app list goes unanswered after an action, the action may have run', async () => {
+  const w = world();
+  const req = w.E.req;
+  let dead = false;
+  w.E.req = async (op, q) => { if (op === 'key') dead = true; return dead && op === 'apps' ? { ok: false, error: 'engine-timeout' } : req(op, q); };
+  await assert.rejects(U.act('press_key', { key: 'cmd+w' }, { ...w.opts, app: 'Finder' }), /press_key may have run, but then the Mac engine didn't answer with the app list/);
+});
+
 test('named apps: missing targets are refused before reading or acting on the front app', async () => {
   for (const app of ['Findre', 'Example Editor']) {
     const w = world();
