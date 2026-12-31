@@ -129,13 +129,14 @@ const fs = require('fs'), path = require('path');
 const file = path.join(process.env.HOME, 'display');
 const APP = { name: 'Fixture', bundle: 'com.example.fixture', pid: 1, active: true };
 const display = () => { try { return fs.readFileSync(file, 'utf8'); } catch { return '0'; } };
+const sent = (raw) => { const t = raw.trim(); return { ...(t ? { value: t } : {}), ...(t === raw ? {} : { whole: { value: { text: raw, chars: raw.length } } }) }; };
 const buttons = Array.from({ length: 40 }, (_, n) => ({ p: 'w0.' + (n + 1), role: 'AXButton', title: 'Key ' + n, frame: [10 + (n % 8) * 30, 60 + Math.floor(n / 8) * 30, 25, 25], actions: ['AXPress'] }));
 require('readline').createInterface({ input: process.stdin }).on('line', (line) => {
   const q = JSON.parse(line);
-  if (q.op === 'perform') fs.writeFileSync(file, '7');
+  if (q.op === 'perform') fs.writeFileSync(file, fs.existsSync(file + '.next') ? fs.readFileSync(file + '.next', 'utf8') : '7');
   const r = q.op === 'trust' ? { ax: true } : q.op === 'idle' ? { idle: 9999, locked: false, why: 'unlocked', now: Math.floor(Date.now() / 1000) }
-    : q.op === 'apps' ? { apps: [APP], front: APP } : q.op === 'front' ? { front: APP } : q.op === 'windows' ? { windows: [] } : q.op === 'menus' ? { menus: [] }
-    : q.op === 'tree' ? { windows: [{ p: 'w0', role: 'AXWindow', title: 'Keypad', frame: [0, 0, 400, 400], children: [{ p: 'w0.0', role: 'AXTextField', desc: 'Display', value: display(), frame: [10, 10, 200, 30] }, ...buttons] }] } : {};
+    : q.op === 'apps' ? { apps: [APP], front: APP } : q.op === 'front' ? { front: APP } : q.op === 'windows' ? { windows: [] } : q.op === 'menus' ? { menus: [{ p: 'm0', title: 'File', items: [{ p: 'm0.0', title: 'New' }, { p: 'm0.1', title: 'Undo', enabled: display() === '7' }] }] }
+    : q.op === 'tree' ? { whole_text: true, windows: [{ p: 'w0', role: 'AXWindow', title: 'Keypad', frame: [0, 0, 400, 400], children: [{ p: 'w0.0', role: 'AXTextField', desc: 'Display', ...sent(display()), frame: [10, 10, 200, 30] }, ...buttons] }] } : {};
   process.stdout.write(JSON.stringify({ id: q.id, ok: true, ...r }) + '\\n');
 });
 `;
@@ -160,9 +161,27 @@ test('--diff: compares with the screen an earlier command read, though every com
   assert.equal(pressed.json.no_diff, undefined);
   assert.equal(pressed.json.screen.state, undefined, 'the whole screen is not sent');
   assert.deepEqual(pressed.json.screen.diff.put.map((e) => [e.ref, e.value]), [['textfield[Display]', '7']], 'only the display changed');
+  assert.deepEqual(pressed.json.screen.diff.menus, { added: ['File > Undo'] }, 'and the menu item the press turned on, read after it');
   assert.ok(pressed.text.length < full.text.length / 4, `${pressed.text.length} characters against ${full.text.length}`);
 
   const same = run('ls', '--diff').json;
   assert.deepEqual(Object.keys(same.diff).sort(), ['rev', 'same', 'since'], 'an unchanged screen is a line, not the screen');
   assert.match(run('do', 'click', '{"element":"button[Key 7]"}', '--diff', '--tty').text, /the screen is the same/);
+
+  assert.deepEqual(run('ls', '--no-menus', '--diff').json.diff.left_out, ['menus']);
+  const back = run('do', 'click', '{"element":"button[Key 7]"}', '--diff').json.screen.diff;
+  assert.deepEqual([back.same, back.left_out, back.menus], [true, ['menus'], undefined], 'menus the last read left out are not new');
+
+  const press = (text, ...flags) => { fs.writeFileSync(path.join(home, 'display.next'), text); return run('do', 'click', '{"element":"button[Key 7]"}', '--diff', ...flags); };
+  const long = 'x'.repeat(130);
+  for (const [was, now] of [[long, `${long} more`], ['milk', 'milk\n'], ['milk', 'milk '], ['a\nb', 'a\n\nb']]) {
+    press(was);
+    assert.equal(press(was).json.screen.diff.same, true, 'untouched');
+    assert.deepEqual(press(now).json.screen.diff.put.map((e) => e.ref), ['textfield[Display]'], JSON.stringify(now));
+    press(was);
+    assert.match(press(was, '--tty').text, /the screen is the same/);
+    const tty = press(now, '--tty').text;
+    assert.match(tty, /textfield\[Display\] .*characters, not shown exactly/, JSON.stringify(now));
+    assert.doesNotMatch(tty, /the same/);
+  }
 });

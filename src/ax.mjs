@@ -264,10 +264,36 @@ const seg = (role, label) => (label ? `${role}[${label.replace(/[[\]]/g, '')}]` 
 const intersects = (a, b) => !a || !b || (a[0] < b[0] + b[2] && a[0] + a[2] > b[0] && a[1] < b[1] + b[3] && a[1] + a[3] > b[1]);
 const center = (f) => [f[0] + f[2] / 2, f[1] + f[3] / 2];
 
+// ---------- text the screen doesn't show exactly (pure) ----------
+// Labels and values are cut and tidied, and some texts (a tooltip, a group's name) aren't shown at all. Each of those is
+// hashed, so a change in one is still a change to --diff.
+
+export const sha12 = (x) => createHash('sha256').update(typeof x === 'string' ? x : JSON.stringify(x)).digest('hex').slice(0, 12);
+const TEXT_KEYS = ['title', 'desc', 'value', 'placeholder', 'help'];
+const exactText = (n, k) => { const w = n.whole?.[k]; return w ? w.text + (w.hash ? `\0${w.hash}` : '') : n[k] == null ? '' : String(n[k]); };
+const SEALED = 'AXSecureTextField';
+// `whole`: the element's mark when its label or value isn't the text exactly. `rest`: the texts of this node nothing shows.
+// What a password field holds goes into neither, not even as a hash.
+function hiddenText(n, e, { parentLabel, skipTitle = false, chars = true }) {
+  const label = e?.label || null;
+  const keys = TEXT_KEYS.filter((k) => exactText(n, k) && !(k === 'value' && (n.secure || n.subrole === SEALED)) && !(k === 'title' && skipTitle));
+  const labelKey = label && keys.find((k) => (k !== 'value' || (TEXTY.has(e.role) && !EDITABLE.has(e.role))) && clean(n[k]) === label);
+  const valueKey = e && labelKey !== 'value' && keys.includes('value') && (e.value != null || EDITABLE.has(e.role)) ? 'value' : null;
+  const cut = [labelKey && exactText(n, labelKey) !== label && labelKey, valueKey && exactText(n, valueKey) !== String(e.value ?? '') && valueKey].filter(Boolean);
+  const of = cut.at(-1);
+  return {
+    whole: of ? { ...(chars ? { chars: n.whole?.[of]?.chars ?? String(n[of]).length } : {}), hash: sha12(cut.map((k) => exactText(n, k))) } : null,
+    rest: keys.filter((k) => k !== labelKey && k !== valueKey).map((k) => [k, exactText(n, k)]).filter(([, t]) => t !== label && t !== e?.value && t !== parentLabel),
+  };
+}
+
 // Raw engine windows (+ optional alert windows) → the screen's elements, each { i, ref, role, label, ... } plus a
-// hidden `at` ({ pid, p }) that only the Mac running the engine uses. Pure, so tests drive it with fixtures.
-export function prune(windows, { pid = 0, max = MAX_ELEMENTS, scope = '' } = {}) {
-  const out = [];
+// hidden `at` ({ pid, p }) that only the Mac running the engine uses. Pure, so tests drive it with fixtures. `unshown`
+// lists what is on the screen but not in the elements; `whole: false` says the engine is too old to know a text's length.
+export function prune(windows, { pid = 0, max = MAX_ELEMENTS, scope = '', whole = true } = {}) {
+  const out = [], unshown = [], nth = new Map();
+  // named by what it is, not by its path or place, so a new window title or element isn't a change here
+  const leaveOut = (name, rest) => { const n = (nth.get(name) || 0) + 1; nth.set(name, n); if (rest.length) unshown.push([name, n, ...rest]); };
   const walk = (n, trail, clip, parentLabel) => {
     const role = roleOf(n);
     const label = labelOf(n);
@@ -306,7 +332,14 @@ export function prune(windows, { pid = 0, max = MAX_ELEMENTS, scope = '' } = {})
       if (can.length) e.can = can;
       if (n.rows) e.rows = n.rows; // a table or outline shows only its visible rows: scroll it for the rest
       if (other.length) e.actions = other;
+      if (n.subrole === SEALED && role !== 'securetextfield') e.unread = true; // a password field AppKit calls a text field
+      const hidden = hiddenText(n, e, { parentLabel, chars: whole });
+      if (hidden.whole) e.whole_text = hidden.whole;
+      leaveOut(mySeg, hidden.rest);
       out.push(e);
+    } else if (visible) {
+      const { rest } = hiddenText(n, null, { parentLabel, skipTitle: n === windows[0] && !scope && !n.whole?.title });
+      leaveOut(role, rest);
     }
     if (zero && !isWindow) return;
     // Landmarks name the path; unnamed plain containers don't, so a ref doesn't change when a group is added.
@@ -337,7 +370,8 @@ export function prune(windows, { pid = 0, max = MAX_ELEMENTS, scope = '' } = {})
   }
   const kept = out.slice(0, max);
   kept.forEach((e, i) => { e.i = i; });
-  return { elements: kept, dropped: out.length - kept.length };
+  const past = out.slice(max);
+  return { elements: kept, dropped: past.length, unshown: [...unshown, ...past.map(publicEl)] };
 }
 
 // The element an input names: "#12", an exact ref, or (replays) a unique suffix match on the full path.
@@ -366,7 +400,7 @@ const obj = (properties = {}, required = []) => ({ type: 'object', properties, r
 export const KEY_PATTERN = '^((cmd|command|shift|alt|option|opt|ctrl|control|fn)\\+)*([a-z0-9]|return|enter|tab|space|delete|backspace|escape|esc|forwarddelete|home|end|pageup|pagedown|left|right|up|down|f[1-9]|f1[0-2]|[-=\\[\\];\',./`\\\\])$';
 const publicEl = ({ at: _a, full: _f, ...e }) => e;
 
-export function uiScreen({ host, layer = 'ax', front = null, target = null, window = null, alerts = [], elements = [], dropped = 0, menus = [], apps = [], installed = [], gate = null, ax = null, prot = null, secrets = [], truncated = false, ms = null, errors = [], now = Date.now(), note = null, accessory = [] }) {
+export function uiScreen({ host, layer = 'ax', front = null, target = null, window = null, alerts = [], elements = [], dropped = 0, menus = [], apps = [], installed = [], gate = null, ax = null, prot = null, secrets = [], truncated = false, ms = null, errors = [], now = Date.now(), note = null, accessory = [], unshown = null, cutShort = false, menusRead = true }) {
   const pub = elements.map(publicEl);
   const refsWith = (c) => elements.filter((e) => (e.can || []).includes(c)).map((e) => e.ref);
   const idx = (c) => elements.filter((e) => (e.can || []).includes(c)).map((e) => `#${e.i}`);
@@ -384,6 +418,8 @@ export function uiScreen({ host, layer = 'ax', front = null, target = null, wind
   if (accessory.length) state.accessory = accessory.map((a) => ({ app: a.name, pid: a.pid, windows: a.windows.map((w) => ({ title: w.title, frame: w.frame })) }));
   if (ax) state.ax = ax;
   if (note) state.note = note;
+  // One hash for all that is on the screen but not above. Missing: this read can't tell a change there.
+  if (unshown) state.unshown_text = sha12(unshown);
   if (menus.length) state.menus = [...new Set(menus.map((m) => m.split(' > ')[0]))];
   const actions = [];
   // Reins' action shape: { name, title, input, from }. `from` is the node that offers it: the window (or app) for
@@ -425,7 +461,7 @@ export function uiScreen({ host, layer = 'ax', front = null, target = null, wind
     path: ['mac', host, ...(appName ? [appName] : []), ...(winTitle ? [winTitle] : [])],
     state,
     // person is context, not state: its idle seconds tick, and state changes only when the screen does
-    context: { as_of: new Date(now).toISOString(), ms, person: gate ? { active: !gate.open, idle_s: gate.idle ?? null, why: gate.why } : null, truncated: truncated || dropped > 0 || undefined, dropped: dropped || undefined, front: front ? front.name : null, running: apps.map((a) => a.name), errors },
+    context: { as_of: new Date(now).toISOString(), ms, person: gate ? { active: !gate.open, idle_s: gate.idle ?? null, why: gate.why } : null, truncated: truncated || dropped > 0 || undefined, dropped: dropped || undefined, ...(cutShort ? { cut_short: true } : {}), ...(menusRead ? {} : { menus_read: false }), front: front ? front.name : null, running: apps.map((a) => a.name), errors },
     actions,
   };
 }
@@ -516,20 +552,59 @@ export function applyDiff(prev, d) {
   return { focus: d.focus ?? prev.focus, path: d.path ?? prev.path, state, context: d.context ?? prev.context, actions, rev: d.rev };
 }
 
+// Why a change could be there without this screen showing it, or null when nothing on it goes unread.
+function unreadPart(view) {
+  const s = view.state || {};
+  if (s.layer === 'none') return "this Mac's screen can't be read";
+  if (s.layer === 'ax' && s.protected?.read === false) return `${s.app?.name || 'this app'} is protected, so it isn't read`;
+  if ((view.context?.errors || []).some((e) => /^tree:/.test(e))) return "the app didn't answer in time";
+  if (view.context?.cut_short) return 'the window holds more than one read covers';
+  if ((s.alerts || []).some((a) => a.text === undefined)) return "a system alert is up, and its text isn't read";
+  if ((s.elements || []).some((e) => e.role === 'securetextfield' || e.unread)) return 'what a password field holds is never read';
+  if (s.layer === 'ax' && s.window && !(s.elements || []).length) return 'this window gives no elements to read';
+  if (!s.unshown_text) return 'this read came from a hackamore that cuts long texts without saying so (update it there: hackamore agent install)';
+  return null;
+}
+const menuItemsOf = (v) => (v.actions || []).find((a) => a.name === 'menu')?.input?.properties?.item?.enum || [];
+
 // What `--diff` prints: `held` is the last screen this caller read, `next` the screen now, both packed. Each command is
 // its own process, so the comparison is made here, against the screen kept on disk, and never needs the Mac to
 // remember an earlier one. Context that ticks on every read (as_of, ms, the person's idle seconds) is left out.
+// `same` is said only when nothing differs and both reads could have told. `unsure` says what they couldn't tell.
 export function screenChanges(held, next) {
   if (!held?.rev || !next?.rev) return { why: 'no earlier screen was read here' };
-  const what = (v) => `${v.state?.app?.name || 'no app'}${v.state?.layer === 'pixels' ? ' (pixels)' : ''}`;
+  const what = (v) => (v.state?.layer === 'none' ? 'one that could not be read' : `${v.state?.app?.name || 'no app'}${v.state?.layer === 'pixels' ? ' (pixels)' : ''}`);
   if (what(held) !== what(next)) return { why: `the last screen read here was ${what(held)}, and this one is ${what(next)}` };
-  const { context: _c, ...d } = diffView(held, next);
-  const { as_of: _a, ms: _m, person: pp, ...before } = held.context || {};
-  const { as_of: _b, ms: _n, person: np, ...after } = next.context || {};
+  const { context: _c, rev, since, ...d } = diffView(held, next);
+  const drop = (o, k) => { if (d[o]) { delete d[o][k]; if (!Object.keys(d[o]).length) delete d[o]; } };
+
+  // Menus: only a difference between two reads that both have them is a change, and it is told item by item.
+  const noMenus = [held, next].some((v) => v.context?.menus_read === false);
+  const was = menuItemsOf(held), now = menuItemsOf(next);
+  const named = (v) => (v.actions || []).map((a) => a.name).filter((n) => n !== 'menu');
+  drop('state', 'menus');
+  if (d.state_del) { d.state_del = d.state_del.filter((k) => k !== 'menus' && k !== 'unshown_text'); if (!d.state_del.length) delete d.state_del; }
+  if (d.actions_put) { d.actions_put = d.actions_put.filter((a) => a.name !== 'menu'); if (!d.actions_put.length) delete d.actions_put; }
+  if (eq(named(held), named(next))) delete d.actions_order;
+  if (!noMenus && !eq(was, now)) {
+    const added = now.filter((m) => !was.includes(m)), gone = was.filter((m) => !now.includes(m));
+    d.menus = { ...(added.length ? { added } : {}), ...(gone.length ? { gone } : {}), ...(added.length || gone.length ? {} : { reordered: true }) };
+  }
+
+  const hashes = [held, next].map((v) => v.state?.unshown_text);
+  drop('state', 'unshown_text');
+  if (hashes[0] && hashes[1] && hashes[0] !== hashes[1]) d.unshown = next.state.layer === 'pixels' ? `text this screen leaves out changed: too faint to be sure of, or past the first ${MAX_ELEMENTS}` : `something this screen leaves out changed: a tooltip, the name of a group, or an element past the first ${MAX_ELEMENTS}`;
+
+  const { as_of: _a, ms: _m, person: pp, cut_short: _s, menus_read: _r, ...before } = held.context || {};
+  const { as_of: _b, ms: _n, person: np, cut_short: _t, menus_read: _u, ...after } = next.context || {};
   const context = {};
   if (pp?.active !== np?.active) context.person = np ?? null;
   for (const k of new Set([...Object.keys(before), ...Object.keys(after)])) if (!eq(before[k], after[k])) context[k] = after[k] ?? null;
-  return { diff: { ...d, ...(held.rev === next.rev ? { same: true } : {}), ...(Object.keys(context).length ? { context } : {}) } };
+
+  const now1 = unreadPart(next), then = unreadPart(held);
+  const unsure = now1 ?? (then && `in the earlier read, ${then}`);
+  const same = !unsure && !Object.keys(d).length && !Object.keys(context).length;
+  return { diff: { rev, since, ...d, ...(same ? { same: true } : {}), ...(same && next.state?.layer === 'pixels' ? { compared: 'the text found in the picture' } : {}), ...(unsure ? { unsure } : {}), ...(noMenus ? { left_out: ['menus'] } : {}), ...(Object.keys(context).length ? { context } : {}) } };
 }
 
 // ---------- reading this Mac (runs next to the engine) ----------
@@ -616,7 +691,7 @@ export function rememberView(view, cache = CACHED, keep = 24) {
 }
 
 // Everything a look learns, including the hidden element addresses. deps are injected by tests.
-export async function look({ app = null, menus = true, host = 'local', me = null, eng = null, gateRead = null, gateState = null, installed = installedApps, cache = CACHED } = {}) {
+export async function look({ app = null, menus = true, host = 'local', me = null, eng = null, gateRead = null, gateState = null, installed = installedApps, menuAgeMs = 5000, cache = CACHED } = {}) {
   const t0 = Date.now();
   const E = eng || (await engine());
   const G = await import('./gate.mjs');
@@ -656,6 +731,8 @@ export async function look({ app = null, menus = true, host = 'local', me = null
   const elements = [];
   let dropped = 0, window = null, truncated = false, prot = prot0, menuItems = [], menuMap = new Map();
   const alerts = [];
+  const unshown = [];
+  let exact = true, cutShort = false, menusRead = Boolean(menus);
   // Blocking alerts first: they are what a person would see on top.
   for (const aw of alertWins) {
     const a = { owner: aw.owner, title: aw.title || null };
@@ -663,7 +740,10 @@ export async function look({ app = null, menus = true, host = 'local', me = null
       const t = await E.req('tree', { pid: aw.pid, maxDepth: 12, budgetMs: 600 });
       const text = textsOf(t.windows || []).join(' · ');
       a.text = text.slice(0, 400);
-      const pr = prune(t.windows || [], { pid: aw.pid, scope: 'alert' });
+      const pr = prune(t.windows || [], { pid: aw.pid, scope: 'alert', whole: Boolean(t.whole_text) });
+      unshown.push(...pr.unshown);
+      exact &&= Boolean(t.whole_text);
+      cutShort ||= !t.ok || Boolean(t.truncated);
       const hasSecure = pr.elements.some((e) => e.role === 'securetextfield');
       elements.push(...pr.elements.map((e) => ({ ...e, alert: { owner: aw.owner, text: a.text, hasSecure } })));
     }
@@ -676,20 +756,25 @@ export async function look({ app = null, menus = true, host = 'local', me = null
     const w0 = (t.windows || [])[0];
     window = w0 ? { title: w0.title || null, frame: w0.frame || null } : null;
     prot = protection(target, window?.title) || prot0;
-    const pr = prune(t.windows || [], { pid: target.pid, max: MAX_ELEMENTS - elements.length });
+    const pr = prune(t.windows || [], { pid: target.pid, max: MAX_ELEMENTS - elements.length, whole: Boolean(t.whole_text) });
     elements.push(...pr.elements);
+    unshown.push(...pr.unshown);
+    exact &&= Boolean(t.whole_text);
+    cutShort ||= truncated;
     // A menu-bar app's status items (AXExtrasMenuBar): pressing one opens its menu or panel, no pointer.
     if (target.accessory) {
       const x = await E.req('extras', { pid: target.pid }).catch(() => null);
+      cutShort ||= !x?.ok;
       for (const it of x?.extras || []) {
         const label = it.title || it.desc || target.name;
+        unshown.push([exactText(it, 'title'), exactText(it, 'desc')]);
         elements.push({ role: 'menubaritem', label, full: `menu bar > menubaritem[${label}]`, ref: `menu bar > menubaritem[${label}]`, at: { pid: target.pid, p: it.p }, ...(it.frame ? { frame: it.frame } : {}), can: ['click'] });
       }
     }
     dropped = pr.dropped;
     if (menus) {
       let mc = cache.menus.get(target.pid);
-      if (!mc || now - mc.at > 5000) {
+      if (!mc || now - mc.at >= menuAgeMs) {
         const m = await E.req('menus', { pid: target.pid, depth: 1 });
         const items = [], map = new Map();
         for (const top of m.menus || []) {
@@ -700,17 +785,18 @@ export async function look({ app = null, menus = true, host = 'local', me = null
             if (!map.has(k)) { map.set(k, { pid: target.pid, p: it.p }); items.push(k); }
           }
         }
-        mc = { at: now, items, map };
+        mc = { at: now, items, map, failed: m.ok === false ? `menus: ${m.error}${m.message ? ` (${m.message})` : ''}` : null };
         cache.menus.set(target.pid, mc);
       }
       menuItems = mc.items; menuMap = mc.map;
+      if (mc.failed) { base.errors.push(mc.failed); menusRead = false; }
     }
   }
   elements.forEach((e, i) => { e.i = i; });
   const note = prot && !prot.read ? `not read: ${prot.why}`
     : !window && target ? `${target.name} has no window on this screen (none open, minimized, or on another Space): open one with menu/press_key, or activate it`
       : !elements.length ? 'this window exposes no accessibility elements (canvas or Electron?): try --layer pixels' : null;
-  const view = uiScreen({ ...base, layer: 'ax', target, window, alerts, elements, dropped, menus: menuItems, prot, truncated, note, ax: { trusted: true, engine: trust.engine, screen_capture: Boolean(trust.screen_capture) } });
+  const view = uiScreen({ ...base, layer: 'ax', target, window, alerts, elements, dropped, menus: menuItems, prot, truncated, note, unshown: exact ? unshown : null, cutShort, menusRead, ax: { trusted: true, engine: trust.engine, screen_capture: Boolean(trust.screen_capture) } });
   // The screen's identity (front app, window, alerts), without the elements, values and frames, which can keep
   // streaming (a folder filling in, a window animating) long after the action has landed.
   const sig = createHash('sha256').update(JSON.stringify([view.focus, window?.title, front?.pid, alerts.map((a) => a.owner)])).digest('hex').slice(0, 12);
@@ -811,13 +897,13 @@ export async function windowProbe(E) {
 // One action on this Mac. Returns { code, reply } with Reins' exit codes (0 ok, 2 refused, 1 failed) and the look
 // after it (L), so a batch can chain without reading the screen twice.
 export async function act(action, input = {}, opts = {}) {
-  const { app = null, idleMin = 90, eng = null, gateRead = null, gateIO = null, me = null, host = 'local', installed = installedApps, secret = keychainSecret, cache = CACHED, settleMode = 'full', gateState = null, ours = null } = opts;
+  const { app = null, idleMin = 90, eng = null, gateRead = null, gateIO = null, me = null, host = 'local', installed = installedApps, secret = keychainSecret, cache = CACHED, settleMode = 'full', gateState = null, ours = null, menuAgeMs } = opts;
   const E = eng || (await engine());
   const G = await import('./gate.mjs');
   const T0 = Date.now();
   const ms = {};
   const target = input.app || app;
-  const lookOpts = { host, me, eng: E, gateRead, gateState, installed, cache };
+  const lookOpts = { host, me, eng: E, gateRead, gateState, installed, menuAgeMs, cache };
   // The screen we act on: the last look if it is this app's and fresh (a batch's previous step, or the ls just
   // before), otherwise a new one. A stale path is caught below and read again.
   const fresh = async () => look({ ...lookOpts, app: target });
@@ -1163,7 +1249,7 @@ export async function busHandler(a = {}, { me = null, ...ctx } = {}) {
     if (a.cmd === 'focus') { const r = await focusFacts(await engine()); return out(0, r); }
     if (a.cmd === 'windows') { const r = await appWindows(await engine(), a.bundle); return out(r.ok ? 0 : 1, r); }
     if (a.cmd === 'place') { const r = await placeWindows(await engine(), a.bundle, a.windows || []); return out(r.ok ? 0 : 1, r); }
-    const common = { app: a.app, idleMin: a.idle || 90, me, host: a.host || me || 'local', ours: a.ours ?? null, ...ctx };
+    const common = { app: a.app, idleMin: a.idle || 90, me, host: a.host || me || 'local', ours: a.ours ?? null, ...(a.diff ? { menuAgeMs: 0 } : {}), ...ctx }; // --diff compares menus too, so it never uses ones read before the action
     if (a.cmd === 'ls') { const L = await look({ ...common, menus: a.menus !== false }); return out(0, { ok: true }, L.view); }
     if (a.cmd === 'do') { const r = await act(a.action, a.input || {}, common); return out(r.code, r.reply, r.L?.view); }
     if (a.cmd === 'batch') { const r = await batch(a.steps || [], common); return out(r.code, r.reply, r.L?.view); }
@@ -1329,17 +1415,18 @@ export async function cmdUiReins(sub, input, deps = {}) {
     writeScreen(`${host}.kvm`, pack(x.view));
     return { ...x, held };
   };
+  const asDiff = p.diff ? { diff: true } : {};
   const once = async () => {
     let x = null;
     if (sub === 'ls') {
       x = remotePixels ? await kvm('ls', p) : null;
-      if (!x) x = await call(host, { cmd: 'ls', app: a1 || p.app, menus: p.menus, layer: p.layer === 'pixels' ? 'pixels' : 'ax' });
+      if (!x) x = await call(host, { cmd: 'ls', app: a1 || p.app, menus: p.menus, layer: p.layer === 'pixels' ? 'pixels' : 'ax', ...asDiff });
     } else if (sub === 'do') {
       x = remotePixels ? await kvm('do', { ...p, action: a1, input: inp.v }) : null;
-      if (!x) x = await call(host, { cmd: 'do', action: a1, input: inp.v, app: p.app, idle: p.idle, layer: p.layer === 'pixels' ? 'pixels' : 'ax' });
+      if (!x) x = await call(host, { cmd: 'do', action: a1, input: inp.v, app: p.app, idle: p.idle, layer: p.layer === 'pixels' ? 'pixels' : 'ax', ...asDiff });
     } else {
       x = remotePixels ? await kvm('batch', { ...p, steps: st.v }) : null;
-      if (!x) x = await call(host, { cmd: 'batch', steps: st.v, app: p.app, idle: p.idle });
+      if (!x) x = await call(host, { cmd: 'batch', steps: st.v, app: p.app, idle: p.idle, ...asDiff });
     }
     return x;
   };

@@ -22,6 +22,7 @@ const U = await import(path.join(SRC, 'ax.mjs'));
 const P = await import(path.join(SRC, 'pixels.mjs'));
 const R = await import(path.join(SRC, 'validate.mjs'));
 const AG = await import(path.join(SRC, 'agent.mjs'));
+const D = await import(path.join(SRC, 'demo.mjs'));
 const scratch = () => fs.mkdtempSync(path.join(os.tmpdir(), 'hackamore-test-'));
 
 // ---------- fixtures ----------
@@ -75,7 +76,7 @@ function fakeEngine({ ax = true, apps = [FINDER, VAULT, SETTINGS], front = FINDE
         case 'apps': return { ok: true, apps, front };
         case 'front': return { ok: true, front };
         case 'windows': return { ok: true, windows };
-        case 'tree': return { ok: true, windows: (typeof state.trees[a.pid] === 'function' ? state.trees[a.pid]() : state.trees[a.pid]) || [] };
+        case 'tree': return { ok: true, whole_text: true, windows: (typeof state.trees[a.pid] === 'function' ? state.trees[a.pid]() : state.trees[a.pid]) || [] };
         case 'menus': return { ok: true, menus: menus[a.pid] || [] };
         case 'idle': return { ok: true, idle: 300, locked: false, why: 'unlocked', now: 1000 };
         default: return { ok: true };
@@ -501,11 +502,101 @@ test('--diff: another app is never compared, and ticking context alone is no cha
   const w = world();
   const a = U.pack((await U.look({ ...w.opts })).view);
   const ticked = { ...a, context: { ...a.context, as_of: 'later', ms: 99, person: { ...a.context.person, idle_s: 5 } } };
-  assert.deepEqual(U.screenChanges(a, ticked), { diff: { rev: a.rev, since: a.rev, same: true } });
+  assert.deepEqual(U.screenChanges(a, ticked).diff, { rev: a.rev, since: a.rev, unsure: 'what a password field holds is never read' }, 'the password field is why it is not called the same');
+  assert.deepEqual(U.screenChanges(...(await notes('milk', 'milk'))).diff.same, true);
   assert.deepEqual(U.screenChanges(a, { ...a, context: { ...a.context, front: 'Mail' } }).diff.context, { front: 'Mail' });
   const other = { ...a, rev: 'other', state: { ...a.state, app: { ...a.state.app, name: 'Mail' } } };
   assert.match(U.screenChanges(a, other).why, /last screen read here was Finder, and this one is Mail/);
   assert.match(U.screenChanges(a, { ...a, state: { ...a.state, layer: 'pixels' } }).why, /Finder \(pixels\)/);
+});
+
+// What the engine sends for a text: trimmed and cut at 300, and what it is exactly when that differs (putText in swift/ax-engine.swift).
+function sent(key, raw, max = 300) {
+  const t = raw.trim(), cut = t.length > max ? `${t.slice(0, max)}…` : t;
+  return { ...(t ? { [key]: cut } : {}), ...(raw === (t ? cut : '') ? {} : { whole: { [key]: { text: raw.slice(0, 300), chars: raw.length, ...(raw.length > 300 ? { hash: U.sha12(raw) } : {}) } } }) };
+}
+const noteWindow = (raw, { more = [], node = {}, title = 'Untitled' } = {}) => [{ p: 'w0', role: 'AXWindow', title, frame: [0, 0, 600, 400], children: [
+  { p: 'w0.0', role: 'AXTextArea', desc: 'Note', frame: [0, 40, 600, 300], settable: true, ...sent('value', raw), ...node }, ...more] }];
+async function screens(...windows) {
+  const w = world();
+  const out = [];
+  for (const x of windows) { w.E.state.trees[FINDER.pid] = x; out.push(U.pack((await U.look({ ...w.opts })).view)); }
+  return out;
+}
+const notes = (...texts) => screens(...texts.map((t) => noteWindow(t)));
+
+test('--diff: every change to a text shows, whatever its length or place, and an untouched one is still the same', async () => {
+  const long = 'x'.repeat(130), page = 'y'.repeat(900);
+  for (const [was, now, why] of [
+    [long, `${long} more`, 'past what the screen shows'],
+    ['milk', 'milk\n', 'a line break at the end'],
+    ['milk', 'milk ', 'a space at the end'],
+    ['milk', ' milk', 'a space at the start'],
+    ['a\nb', 'a\n\nb', 'a line break inside'],
+    ['a\nb', 'a b', 'a line break that became a space'],
+    ['', '\n', 'only a line break'],
+    [page, `${page.slice(0, 700)}z${page.slice(701)}`, 'past what the engine sends'],
+  ]) {
+    const [a, b] = await notes(was, now);
+    const { diff } = U.screenChanges(a, b);
+    assert.deepEqual(diff.put?.map((e) => e.ref), ['textarea[Note]'], why);
+    assert.equal(diff.same, undefined, why);
+    assert.equal(diff.unshown, undefined, why);
+    assert.equal(diff.unsure, undefined, why);
+    assert.ok(JSON.stringify(diff).length < 600, `${why}: a small reply`);
+    assert.doesNotMatch(D.replyText({ diff }), /the same/, why);
+    for (const t of [was, now]) assert.deepEqual(Object.keys(U.screenChanges(...(await notes(t, t))).diff).sort(), ['rev', 'same', 'since'], why);
+  }
+  const [a, b] = await notes(long, `${long} more`);
+  assert.match(D.replyText(U.screenChanges(a, b)), /textarea\[Note\] .*\(135 characters, not shown exactly\)/);
+});
+
+test('--diff: texts the screen leaves out count, and what no read can tell is said', async () => {
+  const button = (help) => [{ p: 'w0.1', role: 'AXButton', title: 'Go', help, frame: [0, 0, 40, 20], actions: ['AXPress'] }];
+  const [a, b, renamed] = await screens(noteWindow('x', { more: button('Runs it') }), noteWindow('x', { more: button('Stops it') }), noteWindow('x', { more: button('Runs it'), title: 'Other' }));
+  assert.match(U.screenChanges(a, b).diff.unshown, /leaves out changed: a tooltip/);
+  assert.equal(U.screenChanges(a, renamed).diff.unshown, undefined, 'a new window title is not a changed tooltip');
+  assert.equal(U.screenChanges(a, a).diff.same, true);
+
+  const w = world();
+  w.E.state.trees[FINDER.pid] = noteWindow('x');
+  const req = w.E.req;
+  const read = async () => U.pack((await U.look({ ...w.opts })).view);
+  const whole = await read();
+  w.E.req = async (op, q) => { const x = await req(op, q); if (op === 'tree') delete x.whole_text; return x; };
+  const old = await read();
+  assert.match(U.screenChanges(old, old).diff.unsure, /hackamore agent install/, 'an engine from before this says so');
+  assert.match(U.screenChanges(old, whole).diff.unsure, /^in the earlier read, /);
+  assert.equal(U.screenChanges(old, old).diff.same, undefined);
+  w.E.req = async (op, q) => { const x = await req(op, q); return op === 'tree' ? { ...x, truncated: true } : x; };
+  const cut = await read();
+  assert.match(U.screenChanges(cut, cut).diff.unsure, /more than one read covers/);
+  assert.match(D.replyText(U.screenChanges(cut, cut)), /no change seen\n.*can't tell whether more changed/);
+});
+
+test('--diff: what a password field holds is in neither the screen nor a hash', async () => {
+  const field = (value) => noteWindow('', { node: { role: 'AXTextField', subrole: 'AXSecureTextField', desc: 'Password', value } });
+  const [a, b] = await screens(field('one'), field('two'));
+  assert.equal(a.state.unshown_text, b.state.unshown_text);
+  assert.equal(b.state.elements[0].whole_text, undefined);
+  assert.match(U.screenChanges(a, a).diff.unsure, /password field/);
+});
+
+test('--diff: menus one read left out are not a change, in either order; a real one is told by item', async () => {
+  const w = world({ menus: structuredClone(MENUS) });
+  w.E.state.trees[FINDER.pid] = noteWindow('x');
+  const read = async (menus) => U.pack((await U.look({ ...w.opts, menus, menuAgeMs: 0 })).view);
+  const bare = await read(false), full = await read(true);
+  for (const [x, y] of [[bare, full], [full, bare], [bare, bare]]) {
+    const { diff } = U.screenChanges(x, y);
+    assert.deepEqual(diff, { rev: y.rev, since: x.rev, same: true, left_out: ['menus'] });
+    assert.equal(D.replyText({ diff }), '  the screen is the same (menus not compared)');
+  }
+  w.E.req = ((req) => async (op, q) => { const x = await req(op, q); if (op === 'menus') x.menus = [x.menus[0], { ...x.menus[1], items: [{ p: 'm1.0', title: 'Close Window' }] }]; return x; })(w.E.req);
+  const { diff } = U.screenChanges(full, await read(true));
+  assert.deepEqual(diff.menus, { added: ['File > Close Window'], gone: ['File > New Finder Window'] });
+  assert.equal(diff.actions_put, undefined);
+  assert.match(D.replyText({ diff }), /menu: File > Close Window\n.*gone from the menus: File > New Finder Window/);
 });
 
 test('--diff on the pixel layer: only the text that appeared', async () => {

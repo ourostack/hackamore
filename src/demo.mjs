@@ -93,22 +93,36 @@ export function treeText(view, { p = paint({ color: false }) } = {}) {
   return out.join('\n');
 }
 
-// What a person sees change between two screens: the elements that are new or differ, one line each.
+const shownValue = (e, p) => `${e.value != null ? `  ${p.cyan(`= ${JSON.stringify(e.value)}`)}` : ''}${e.whole_text ? `  ${p.dim(`(${e.whole_text.chars != null ? `${e.whole_text.chars} characters, ` : ''}not shown exactly)`)}` : ''}`;
+const gone = (ref, p) => `  ${p.dim(`gone: ${lastSeg(ref)}`)}`;
+
+// What a person sees change between two screens: the elements that are new or differ, one line each, then what is gone.
 function changesText(prev, next, p) {
-  const key = (e) => JSON.stringify([e.ref, e.value ?? null, e.enabled ?? true, e.focused ?? false, e.selected ?? false]);
-  const before = new Set((prev.state?.elements || []).map(key));
-  const changed = (next.state?.elements || []).filter((e) => !before.has(key(e)));
-  if (!changed.length) return p.dim('  the screen is the same');
-  return changed.map((e) => `  ${p.dim(`#${e.i}`)} ${lastSeg(e.ref)}${e.value != null ? `  ${p.cyan(`= ${JSON.stringify(e.value)}`)}` : ''}`).join('\n');
+  const key = (e) => JSON.stringify([e.ref, e.value ?? null, e.whole_text ?? null, e.enabled ?? true, e.focused ?? false, e.selected ?? false]);
+  const was = prev.state?.elements || [], now = next.state?.elements || [];
+  const before = new Set(was.map(key)), refs = new Set(now.map((e) => e.ref));
+  const out = now.filter((e) => !before.has(key(e))).map((e) => `  ${p.dim(`#${e.i}`)} ${lastSeg(e.ref)}${shownValue(e, p)}`);
+  out.push(...was.filter((e) => !refs.has(e.ref)).map((e) => gone(e.ref, p)));
+  return out.length ? out.join('\n') : p.dim('  nothing shown here changed');
 }
 
-// A --diff as a person reads it: what is new or differs, then what is gone.
+// A --diff as a person reads it: what is new or differs, then what is gone, then what couldn't be told.
 function diffText(d, p) {
   const out = [];
   if (d.focus) out.push(`  ${p.bold(d.focus)}`);
-  for (const e of d.put || []) out.push(`  ${lastSeg(e.ref)}${e.value != null ? `  ${p.cyan(`= ${JSON.stringify(e.value)}`)}` : ''}${e.focused ? `  ${p.cyan('focused')}` : ''}${e.selected ? `  ${p.cyan('selected')}` : ''}${e.enabled === false ? `  ${p.cyan('disabled')}` : ''}`);
-  for (const ref of d.del || []) out.push(`  ${p.dim(`gone: ${lastSeg(ref)}`)}`);
-  if (!out.length) out.push(p.dim(d.same ? '  the screen is the same' : '  no element changed'));
+  for (const e of d.put || []) out.push(`  ${lastSeg(e.ref)}${shownValue(e, p)}${e.focused ? `  ${p.cyan('focused')}` : ''}${e.selected ? `  ${p.cyan('selected')}` : ''}${e.enabled === false ? `  ${p.cyan('disabled')}` : ''}`);
+  for (const ref of d.del || []) out.push(gone(ref, p));
+  for (const m of d.menus?.added || []) out.push(`  menu: ${m}`);
+  for (const m of d.menus?.gone || []) out.push(`  ${p.dim(`gone from the menus: ${m}`)}`);
+  if (d.menus?.reordered) out.push(p.dim('  the menus are in another order'));
+  for (const a of d.state?.alerts || []) out.push(`  alert: ${a.text || a.title || a.owner}`);
+  const also = [...(d.path && !d.focus ? ['path'] : []), ...Object.keys(d.state || {}).filter((k) => k !== 'alerts' || !d.state.alerts.length), ...(d.state_del || []), ...Object.keys(d.context || {}), ...(d.order && !d.put && !d.del ? ['the order of the elements'] : []), ...(d.actions_put || d.actions_order ? ['what can be done here'] : [])];
+  if (also.length) out.push(p.dim(`  also changed: ${[...new Set(also)].join(', ')}`));
+  if (d.unshown) out.push(p.dim(`  ${d.unshown}`));
+  const menus = d.left_out?.includes('menus') ? ' (menus not compared)' : '';
+  if (d.same) out.push(p.dim(`  ${d.compared || 'the screen'} is the same${menus}`));
+  else if (!out.length) out.push(p.dim(`  no change seen${menus}`));
+  if (d.unsure) out.push(p.dim(`  can't tell whether more changed: ${d.unsure}`));
   return out.join('\n');
 }
 
