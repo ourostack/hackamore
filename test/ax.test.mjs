@@ -148,13 +148,14 @@ test('prune: a value shows each line break, first and last too; an empty field h
   assert.equal(read('y'.repeat(130)).value, `${'y'.repeat(119)}…`);
 });
 
-const spread = (n, last) => [...Array.from({ length: n }, (_, k) => `line ${k}`), last].join('\n\n');
+const spread = (n, last) => [...Array.from({ length: n }, (_, k) => `line ${k}`), last].join('\n\n\n\n'); // twelve lines: under 120 on one line, over it with these breaks
 const paper = (value, more = []) => [{ p: 'w0', role: 'AXWindow', title: 'Paper', frame: [0, 0, 600, 400], children: [{ p: 'w0.0', role: 'AXTextArea', desc: 'Note', value, frame: [0, 0, 500, 200] }, ...more] }];
 
 test('until: line breaks never push a text out of reach, and a journey saved before values kept them still passes', async () => {
   const at = async (value) => { const w = world(); w.E.state.trees[FINDER.pid] = paper(value); return U.look({ ...w.opts }); };
   const long = await at(spread(12, 'DONE'));
-  assert.ok(long.view.state.elements[0].value.length === 120 && !long.view.state.elements[0].value.includes('DONE'), 'over 120 with its breaks');
+  assert.equal(long.view.state.elements[0].value.length, 120);
+  assert.ok(!long.view.state.elements[0].value.includes('DONE'), 'cut before the word');
   assert.equal(U.uiHolds({ $contains: 'DONE' }, long, R.holds), true);
   assert.equal(U.uiHolds({ $contains: 'NEVER' }, long, R.holds), false);
   assert.ok(!JSON.stringify(long.view).includes('"flat"'), 'the one-line form is not part of the screen');
