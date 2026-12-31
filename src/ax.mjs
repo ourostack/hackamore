@@ -839,14 +839,14 @@ export async function act(action, input = {}, opts = {}) {
   const G = await import('./gate.mjs');
   const T0 = Date.now();
   const ms = {};
-  const target = ['open_app', 'activate'].includes(action) ? app : input.app || app;
+  const target = action === 'open_app' ? app : input.app || app;
   const lookOpts = { host, me, eng: E, gateRead, gateState, installed, cache };
   // The screen we act on: the last look if it is this app's and fresh (a batch's previous step, or the ls just
   // before), otherwise a new one. A stale path is caught below and read again.
   const fresh = async () => look({ ...lookOpts, app: target });
   let L = cache.last;
   const front = L ? (await E.req('front')).front : null;
-  const usable = !target && L && Date.now() - L.at < 5000 && L.front?.pid === front?.pid;
+  const usable = !target && L && !L.refusal && Date.now() - L.at < 5000 && L.target?.pid === front?.pid && L.front?.pid === front?.pid;
   if (!usable) L = await fresh();
   ms.read = Date.now() - T0;
   const refuse = (refused, message, extra = {}) => ({ code: 2, L, reply: { ok: false, refused, message, ...extra } });
@@ -1242,7 +1242,7 @@ export async function busHandler(a = {}, { me = null, ...ctx } = {}) {
 }
 
 function pixelAppRefusal() {
-  return { ok: false, refused: 'app-target-unsupported', message: 'the pixel layer cannot target a named app. Fix: omit --kvm and use the accessibility layer to target an app' };
+  return { ok: false, refused: 'app-target-unsupported', message: 'the pixel layer cannot target a named app. Fix: use --layer ax without --kvm to target an app through the accessibility layer' };
 }
 
 // ---------- Reins' reply shape ----------
@@ -1393,9 +1393,10 @@ export async function cmdUiReins(sub, input, deps = {}) {
     st = a1 ? parse(a1, 'the steps') : { err: { ok: false, refused: 'input-invalid', path: '$', message: 'batch takes a JSON array of steps' } };
     if (st.err) { print(st.err); return 2; }
   }
+  const namedTarget = (sub === 'ls' ? a1 : p.app) || inp?.v?.app || (Array.isArray(st?.v) && st.v.some((s) => s?.app || s?.input?.app));
   const once = async () => {
     let x = null;
-    if ((remotePixels || p.layer === 'pixels') && ((sub === 'ls' ? a1 : p.app) || inp?.v?.app || (Array.isArray(st?.v) && st.v.some((s) => s?.app || s?.input?.app)))) {
+    if ((remotePixels || p.layer === 'pixels') && namedTarget) {
       return { code: 2, reply: pixelAppRefusal() };
     }
     if (sub === 'ls') {
@@ -1411,7 +1412,10 @@ export async function cmdUiReins(sub, input, deps = {}) {
     return x;
   };
   let r = await once();
-  if (sub === 'ls' && p.layer === 'auto' && r.view?.state?.layer === 'none' && (p.kvm || (deps.pixelDriver && remote))) { const k = await viaKvm(host, 'ls', p, transport, deps).catch(() => null); if (k) r = k; }
+  if (sub === 'ls' && p.layer === 'auto' && r.view?.state?.layer === 'none' && (p.kvm || (deps.pixelDriver && remote))) {
+    if (namedTarget) r = { code: 2, reply: pixelAppRefusal() };
+    else { const k = await viaKvm(host, 'ls', p, transport, deps).catch(() => null); if (k) r = k; }
+  }
   // Locked: nothing ran. The caller may unlock it (deps.onLocked) and have it tried once more. Only on this path, so
   // an unlocked Mac pays no extra round trip.
   if (sub !== 'ls' && r?.reply?.refused === 'screen-locked' && !(r.reply.steps || []).some((x) => x.ok) && deps.onLocked) {

@@ -548,6 +548,27 @@ test('named apps: missing targets are refused before reading or acting on the fr
   assert.match(output.error.problem, /pixel/i);
 });
 
+test('named apps: activating a missing app refuses without reading another screen', async () => {
+  const w = world();
+  const result = await U.busHandler({ cmd: 'do', action: 'activate', input: { app: 'Ntoes' } }, w.opts);
+  const output = JSON.parse(result.stdout);
+  assert.equal(result.exit, 2);
+  assert.equal(output.reply.refused, 'app-not-running');
+  assert.equal(output.screen, null);
+  assert.ok(!w.E.calls.some(([op]) => ['tree', 'activate'].includes(op)));
+});
+
+test('named apps: a later front-app action does not reuse a refusal or a background target', async () => {
+  for (const app of ['Ntoes', 'System Settings']) {
+    const w = world();
+    await U.look({ ...w.opts, app });
+    const result = await U.act('click', { element: 'button[Share]' }, { ...w.opts, settleMode: 'none' });
+    assert.equal(result.code, 0, JSON.stringify(result.reply));
+    const press = w.E.calls.find(([op]) => op === 'perform');
+    assert.equal(press[1].pid, FINDER.pid);
+  }
+});
+
 test('wire: enums travel as {$from} and are rebuilt; a diff carries only what changed and rebuilds the same screen', async () => {
   const w = world();
   const a = (await U.look({ ...w.opts })).view;
