@@ -17,15 +17,38 @@ import { DEFAULT_SESSION, playSession, recordSession, replyText } from './demo.m
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 
-// Releases are git tags and package.json stays at 0.1.0, so a clone answers with the tag it is at: 0.1.507, or
-// 0.1.507-2-gabc1234 two commits later. A clone without tags adds its commit to package.json's number.
+// Which code this is. Releases are git tags and package.json stays at PLACEHOLDER, so that number alone names no
+// release: a clone asks git (0.1.507, or 0.1.507-2-gabc1234 two commits later), a source archive has the file git filled in
+// (.gitattributes), and an npm install has what npm recorded. A copy with none of these says it can't tell.
+const PLACEHOLDER = '0.1.0';
+const readJson = (f) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return null; } };
+const release = (tag) => (/^v\d/.test(tag || '') ? tag.slice(1) : null);
+const commitOnly = (sha, how) => `commit ${sha.slice(0, 12)} (${how})`;
+function npmRecord(root) {
+  for (let dir = path.dirname(root); dir !== path.dirname(dir); dir = path.dirname(dir)) {
+    if (path.basename(dir) !== 'node_modules') continue;
+    const at = path.relative(path.dirname(dir), root).split(path.sep).join('/');
+    const from = readJson(path.join(dir, '.package-lock.json'))?.packages?.[at]?.resolved;
+    if (from) return String(from);
+  }
+  return '';
+}
 export function version({ root = ROOT, run = spawnSync } = {}) {
-  const own = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')).version;
-  if (!fs.existsSync(path.join(root, '.git'))) return own;
-  const r = run('git', ['-C', root, 'describe', '--tags', '--always', '--match', 'v[0-9]*'], { encoding: 'utf8', timeout: 5000 });
-  const at = r.status === 0 ? String(r.stdout).trim() : '';
-  if (!at) return own;
-  return at.startsWith('v') ? at.slice(1) : `${own}+${at}`;
+  const own = readJson(path.join(root, 'package.json'))?.version;
+  if (fs.existsSync(path.join(root, '.git'))) {
+    const r = run('git', ['-C', root, 'describe', '--tags', '--always', '--match', 'v[0-9]*'], { encoding: 'utf8', timeout: 5000 });
+    const at = r.status === 0 ? String(r.stdout).trim() : '';
+    if (at) return release(at) ?? commitOnly(at, 'this clone has no release tags: git fetch --tags --unshallow');
+  }
+  if (own && own !== PLACEHOLDER) return own;
+  const built = readJson(path.join(root, 'src/built-from.json'));
+  const sha = /^[0-9a-f]{40,}$/.test(built?.commit || '') ? built.commit : null;
+  if (sha && release(built.release)) return release(built.release);
+  const from = npmRecord(root);
+  const pinned = sha || from.match(/#([0-9a-f]{40,})$/)?.[1];
+  if (pinned) return commitOnly(pinned, 'installed from its source, which names no release');
+  if (own && /^https:\/\/registry\./.test(from)) return own;
+  return 'unknown (this copy has no record of its release or commit; a clone or an install from GitHub does)';
 }
 
 // The engine that answers may be this shell's own, so an agent without its grant is said apart: other shells and
