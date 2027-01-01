@@ -1,0 +1,61 @@
+name: Compare released targeting, Calculator and diffs
+on:
+  push:
+    paths: [.github/workflows/verify-1200.yml, scripts/verify-1200.mjs]
+permissions:
+  contents: read
+jobs:
+  release:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - tag: v0.1.506
+            sha: 415a399931276b3b4aa71b038d0d7748d06b84ad
+            os: macos-latest
+          - tag: v0.1.510
+            sha: 3d3de864b0b8a7be83568f9709b64683e74894eb
+            os: macos-latest
+          - tag: v0.1.512
+            sha: 75a07a0fa6d5535620a8a86e7bf72be0ca62f392
+            os: macos-latest
+          - tag: v0.1.516
+            sha: 4bb4560fdc434cf382c8818c886a6c8e245745b7
+            os: macos-latest
+          - tag: v0.1.516
+            sha: 4bb4560fdc434cf382c8818c886a6c8e245745b7
+            os: macos-15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+      - name: Get the exact release and signed download
+        env:
+          TAG: ${{ matrix.tag }}
+          SHA: ${{ matrix.sha }}
+        run: |
+          git clone --quiet --branch "$TAG" --depth 1 https://github.com/ourostack/hackamore "$RUNNER_TEMP/release" 2>/dev/null
+          test "$(git -C "$RUNNER_TEMP/release" rev-parse HEAD)" = "$SHA"
+          mkdir "$RUNNER_TEMP/release/dist"
+          for file in ouro-reins-agent.json ouro-reins-agent.tgz; do
+            curl --fail --silent --show-error --location "https://github.com/ourostack/hackamore/releases/download/$TAG/$file" -o "$RUNNER_TEMP/release/dist/$file"
+          done
+      - name: Try reports and adjacent cases
+        env:
+          TAG: ${{ matrix.tag }}
+          SHA: ${{ matrix.sha }}
+          HACKAMORE_CACHE: ${{ runner.temp }}/consumer-cache
+          TEST_OS: ${{ matrix.os }}
+        run: |
+          set -o pipefail
+          cd "$RUNNER_TEMP/release"
+          node "$GITHUB_WORKSPACE/scripts/verify-1200.mjs" | tee "$RUNNER_TEMP/results.jsonl"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: consumer-${{ matrix.os }}-${{ matrix.tag }}
+          path: ${{ runner.temp }}/results.jsonl
+          if-no-files-found: error
