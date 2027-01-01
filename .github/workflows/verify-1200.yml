@@ -13,21 +13,15 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - tag: v0.1.506
-            sha: 415a399931276b3b4aa71b038d0d7748d06b84ad
+          - tag: v0.1.509
+            sha: ed7681bc1f73ebca00e49486d0ad17a716e2db74
             os: macos-latest
-          - tag: v0.1.510
-            sha: 3d3de864b0b8a7be83568f9709b64683e74894eb
+          - tag: v0.1.511
+            sha: c8ca6fcdafaee46fea22f2487522e8528084e613
             os: macos-latest
-          - tag: v0.1.512
-            sha: 75a07a0fa6d5535620a8a86e7bf72be0ca62f392
+          - tag: v0.1.513
+            sha: c0851a41496b88f3101de09d18d884b6f31bfbd1
             os: macos-latest
-          - tag: v0.1.516
-            sha: 4bb4560fdc434cf382c8818c886a6c8e245745b7
-            os: macos-latest
-          - tag: v0.1.516
-            sha: 4bb4560fdc434cf382c8818c886a6c8e245745b7
-            os: macos-15
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
