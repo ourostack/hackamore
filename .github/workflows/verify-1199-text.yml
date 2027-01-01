@@ -1,0 +1,97 @@
+name: Exact text through the signed release agent
+on:
+  push:
+    paths: [.github/workflows/verify-1199-text.yml]
+permissions:
+  contents: read
+jobs:
+  text:
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+      - name: Verify v0.1.514 text with editor capitalization disabled
+        run: |
+          set -o pipefail
+          git clone --quiet --branch v0.1.514 --depth 1 https://github.com/ourostack/hackamore "$RUNNER_TEMP/release" 2>/dev/null
+          cd "$RUNNER_TEMP/release"
+          mkdir dist
+          for file in ouro-reins-agent.json ouro-reins-agent.tgz; do
+            curl --fail --silent --show-error --location "https://github.com/ourostack/hackamore/releases/download/v0.1.514/$file" -o "dist/$file"
+          done
+          defaults write NSGlobalDomain NSAutomaticCapitalizationEnabled -bool false
+          defaults write com.apple.TextEdit NSAutomaticCapitalizationEnabled -bool false
+          cat > "$RUNNER_TEMP/text.mjs" <<'JS'
+          import fs from 'node:fs';
+          import os from 'node:os';
+          import path from 'node:path';
+          import { spawnSync } from 'node:child_process';
+          const sleep = ms => new Promise(r => setTimeout(r, ms));
+          const run = (cmd,args) => {
+            const r=spawnSync(cmd,args,{encoding:'utf8',timeout:120000});
+            if(r.error) throw r.error;
+            return r;
+          };
+          const cli = args => {
+            const r=run(process.execPath,['bin/hackamore.mjs',...args]);
+            return {code:r.status,json:JSON.parse(r.stdout)};
+          };
+          const emit = value => console.log(JSON.stringify({release:'v0.1.514',...value}));
+          const installed=cli(['agent','install','--from','dist']);
+          emit({sha:run('git',['rev-parse','HEAD']).stdout.trim(),install:{code:installed.code,state:installed.json.state,ax:installed.json.ax}});
+          if(installed.json.state!=='installed') throw new Error('Signed release agent did not start');
+          for(const db of ['/Library/Application Support/com.apple.TCC/TCC.db',path.join(os.homedir(),'Library/Application Support/com.apple.TCC/TCC.db')]) {
+            if(!fs.existsSync(db)) continue;
+            const r=run('sudo',['sqlite3',db,`INSERT OR REPLACE INTO access (service,client,client_type,auth_value,auth_reason,auth_version,flags,last_modified) VALUES ('kTCCServiceAccessibility','bot.ouro.reins.agent',0,2,4,1,0,${Math.floor(Date.now()/1000)});`]);
+            if(r.status) throw new Error('Cannot grant signed agent');
+          }
+          run('launchctl',['kickstart','-k',`gui/${process.getuid()}/bot.ouro.reins.agent`]);
+          await sleep(3000);
+          const status=cli(['agent','status']);
+          emit({agent:{running:status.json.running,ax:status.json.ax}});
+          if(!status.json.running||!status.json.ax) throw new Error('Signed agent is not granted');
+          if(cli(['gate','wait','--max-min','5','--json']).code) throw new Error('Runner never became idle');
+          const act=(action,input)=>cli(['do',action,JSON.stringify(input),'--app','TextEdit','--why','isolated release verification']);
+          const key=key=>act('press_key',{key});
+          const read=()=>{
+            const r=cli(['ls','TextEdit']);
+            const e=r.json.state?.elements?.find(e=>e.role==='textarea');
+            if(!e) throw new Error('No TextEdit textarea');
+            return e.value??'';
+          };
+          let serial=0,failures=0;
+          const note=async()=>{
+            const file=path.join(process.env.RUNNER_TEMP,`exact-${serial++}.txt`);
+            fs.writeFileSync(file,'milk');
+            if(run('open',['-a','TextEdit',file]).status) throw new Error('Cannot open note');
+            await sleep(2000);
+            read();
+          };
+          await note();
+          for(const [combo,text,expected] of [
+            ['cmd+a','Shopping list\nmilk\n','Shopping list\nmilk\n'],
+            ['cmd+a','more','more'],
+            ['cmd+down','more','milkmore'],
+            ['ctrl+e','more','milkmore'],
+            ['cmd+shift+right','more','milkmore']
+          ]) {
+            await note();
+            key('cmd+down'); key('right'); key(combo);
+            const typed=act('type_text',{text});
+            const immediate=read(); await sleep(2000); const later=read();
+            const pass=immediate===expected&&later===expected;
+            if(!pass) failures++;
+            emit({combo,text,expected,actionOk:typed.json.ok,immediate,later,pass});
+          }
+          const removed=cli(['agent','uninstall']);
+          emit({uninstall:removed.json.state,failures});
+          if(failures) process.exitCode=1;
+          JS
+          node "$RUNNER_TEMP/text.mjs" | tee "$RUNNER_TEMP/results.jsonl"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: signed-release-text
+          path: ${{ runner.temp }}/results.jsonl
