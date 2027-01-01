@@ -26,6 +26,8 @@ npm link                           # gives you the `hackamore` command that the 
 
 Needs macOS 14 or later, Node 20 or later and Xcode's command-line tools (`swiftc` builds the engine on first use). The first run needs Accessibility for the process that runs it; `hackamore agent install` gives that grant to a small app of its own instead, so a person grants it once. `hackamore agent uninstall` takes that app off the Mac again.
 
+**Released agent on older macOS:** v0.1.514's signed download starts on macOS 26, but not macOS 15: it needs a newer Swift runtime. On macOS 15, use the clone's commands above, which build the engine locally. The downloaded agent's compatibility is tracked in [#1206](https://github.com/ourostack/hackamore/issues/1206).
+
 ## Why I built it
 
 Our agents live on a Mac mini. Every few days one of them needed something done in a window: click Allow on a permission prompt, close System Settings, clear a pile of notifications. Each time it went the slow way: screenshot, ask a model where the button is, click, screenshot again. Ten seconds and a few cents a click, and sometimes the wrong button.
@@ -98,6 +100,7 @@ The agent app is built by this repository's release workflow, which publishes th
 | --- | --- |
 | Pruning, addresses, narrowed schemas, refusals, gate, settle, batch, diffs, the pixel layer | **Fakes**, in CI on every pull request (a fake engine, gate and pixel driver) |
 | The Swift engine builds and answers `trust` and `apps`; the agent app builds and bundles | **Real**, in CI on macOS |
+| Released newcomer fixes (#1193) and text delivery after keyboard shortcuts (#1196) | **Real**: independent [old/current release comparisons](https://github.com/ourostack/hackamore/actions/runs/53076223007), [signed-agent permission checks](https://github.com/ourostack/hackamore/actions/runs/53080525871) and [exact signed v0.1.514 TextEdit readback](https://github.com/ourostack/hackamore/actions/runs/53081882232) on isolated GitHub Macs. The reported old faults reproduced; macOS 15's downloaded-agent startup failure remains in #1206 |
 | `ls`, `do` and `batch` against Finder, System Settings and Calculator | **Live on our Mac mini**, before the engine moved here |
 | This repository's own `hackamore ls` on a real Mac | **Live on our Mac mini**, through the resident agent and through the signed v0.1.1 build (no new grant needed). **Not yet run on the laptop**, which was offline |
 | Pixels through a KVM (notification banners, System Settings' password sheet, dialogs) | **Live on our Mac mini**, through housesitter's KVM |
