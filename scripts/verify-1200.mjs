@@ -131,9 +131,9 @@ require('node:readline').createInterface({input:process.stdin}).on('line',line=>
 process.on('SIGTERM',()=>{child.kill('SIGCONT');child.kill('SIGTERM');process.exit();});
 `, { mode: 0o755 });
 for (const args of [
-  ['ls', 'Calculator'],
-  ['do', 'click', '{"element":"button[3]"}', '--app', 'Calculator', ...why],
-  ['batch', '[{"action":"click","input":{"element":"button[3]"}}]', '--app', 'Calculator', ...why],
+  ['ls', 'TextEdit'],
+  ['do', 'type_text', '{"text":"must not reach document"}', '--app', 'TextEdit', ...why],
+  ['batch', '[{"action":"type_text","input":{"text":"must not reach document"}}]', '--app', 'TextEdit', ...why],
 ]) {
   emit({ case: 'real engine interrupted after trust', operation: args[0], result: cli(args, {
     ...process.env, HOME: faultHome, HACKAMORE_CACHE: path.join(faultHome, 'cache'),
