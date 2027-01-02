@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The packaged agent targets macOS 14 instead of the build Mac's OS. Releases check the final archive on macOS 15 before publishing it.
 - `help`, `help --json` and the MCP error shape say what exit 2 means here: refused or usage, nothing ran. It said only "usage", though a refusal (`app-protected`, `input-invalid`...) exits 2 too.
 - `hackamore demo [<session>]` replays a recorded session (each command, its reply, its exit code and its time) with no engine, no gate and no Accessibility grant. On a terminal it plays at the recorded pace; piped or with `--json` it prints one JSON line per command, each saying where the session came from. The session it ships with (`demo/calculator.session.jsonl`) was recorded from the real Calculator on a GitHub macOS runner, and the README shows it as a GIF.
 - `ls`, `do`, `batch` and `journey` take `--record-session <file>`, which adds the command and its reply to a session file for `demo`. A session keeps the app's window, not the rest of the Mac: other apps, menu-bar apps' windows, system alerts and Keychain item names are left out.
