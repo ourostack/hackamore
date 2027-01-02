@@ -42,6 +42,7 @@ export const APPS = path.join(os.homedir(), 'Applications');
 export const APP = path.join(APPS, `${APP_NAME}.app`);
 export const PLIST = path.join(os.homedir(), 'Library/LaunchAgents', `${LABEL}.plist`);
 export const SOCK = AGENT_SOCK;
+export const MIN_MACOS = '14.0';
 
 const sh = (cmd, args, o = {}) => spawnSync(cmd, args, { encoding: 'utf8', timeout: 300000, ...o });
 export const sourceVersion = (src = path.join(ROOT, 'swift', 'ax-engine.swift')) => createHash('sha256').update(fs.readFileSync(src)).digest('hex').slice(0, 12);
@@ -58,7 +59,7 @@ export function infoPlist(version) {
   <key>CFBundleShortVersionString</key><string>1.0</string>
   <key>CFBundleVersion</key><string>${version}</string>
   <key>LSUIElement</key><true/>
-  <key>LSMinimumSystemVersion</key><string>14.0</string>
+  <key>LSMinimumSystemVersion</key><string>${MIN_MACOS}</string>
   <key>NSHumanReadableCopyright</key><string>hackamore: lets agents read and drive app windows through Accessibility, only while nobody is using the Mac.</string>
 </dict></plist>
 `;
@@ -168,7 +169,7 @@ export function build({ out = DIST, developerId = 'auto', notarizeIt = false } =
   const app = path.join(work, `${APP_NAME}.app`);
   fs.mkdirSync(path.join(app, 'Contents/MacOS'), { recursive: true });
   fs.writeFileSync(path.join(app, 'Contents/Info.plist'), infoPlist(version));
-  const c = sh('/usr/bin/swiftc', ['-O', path.join(ROOT, 'swift', 'ax-engine.swift'), '-o', path.join(app, 'Contents/MacOS', EXE)]);
+  const c = sh('/usr/bin/swiftc', ['-O', '-target', `${os.machine()}-apple-macosx${MIN_MACOS}`, path.join(ROOT, 'swift', 'ax-engine.swift'), '-o', path.join(app, 'Contents/MacOS', EXE)]);
   if (c.status !== 0) throw new Error(`swiftc: ${c.stderr.slice(0, 400)}`);
   const id = developerId ? identity() : null;
   if (!id && developerId === true) throw new Error('Developer ID signing unavailable: no "Developer ID Application" identity in the keychain (HACKAMORE_SIGN_IDENTITY names one)');

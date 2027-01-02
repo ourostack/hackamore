@@ -14,6 +14,10 @@ on:
       tag:
         description: Release tag, for example v0.1.0
         required: true
+      publish:
+        description: Publish the verified archive (disable to check this branch without releasing)
+        type: boolean
+        default: true
 permissions:
   contents: write
 concurrency:
@@ -23,6 +27,9 @@ jobs:
   agent:
     runs-on: macos-latest
     timeout-minutes: 270
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+      mode: ${{ steps.sign.outputs.mode }}
     env:
       CERT_B64: ${{ secrets.APPLE_DEVELOPER_ID_CERTIFICATE_BASE64 }}
       CERT_PASSWORD: ${{ secrets.APPLE_DEVELOPER_ID_CERTIFICATE_PASSWORD }}
@@ -40,6 +47,7 @@ jobs:
         with:
           node-version: 22
       - name: Pick the tag
+        id: tag
         run: |
           if [ "$GITHUB_REF_TYPE" = branch ] && [ "$GITHUB_EVENT_NAME" = push ]; then
             # A re-run finishes the release its first try started for this commit, a draft included, and never makes a second.
@@ -55,6 +63,7 @@ jobs:
           else
             echo "TAG=${{ github.event.inputs.tag || github.ref_name }}" >> "$GITHUB_ENV"
           fi
+          echo "tag=$(sed -n 's/^TAG=//p' "$GITHUB_ENV" | tail -1)" >> "$GITHUB_OUTPUT"
       # Macs with the agent install a release by themselves, and a pull request's checks run on Linux, where the engine's tests skip.
       - name: Test
         run: node --test test/*.test.mjs
@@ -95,14 +104,59 @@ jobs:
       - name: Build the agent
         run: |
           if [ "${{ steps.sign.outputs.mode }}" = developer-id ]; then
-            node bin/hackamore.mjs agent build --developer-id --notarize
+            if [ "${{ github.event_name }}" = workflow_dispatch ] && [ "${{ inputs.publish }}" = false ]; then
+              node bin/hackamore.mjs agent build --developer-id
+            else
+              node bin/hackamore.mjs agent build --developer-id --notarize
+            fi
           else
             node bin/hackamore.mjs agent build --ad-hoc
           fi
           cat dist/ouro-reins-agent.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-agent
+          path: |
+            dist/ouro-reins-agent.tgz
+            dist/ouro-reins-agent.json
+          if-no-files-found: error
+  compatible:
+    name: Shipped agent on macOS 15
+    needs: agent
+    runs-on: macos-15
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-agent
+          path: dist
+      - name: Run the exact archive without a grant or compiler
+        env:
+          HACKAMORE_TEST_ARCHIVE: dist
+        run: node --test test/agent-archive.test.mjs
+  publish:
+    needs: [agent, compatible]
+    if: github.event_name != 'workflow_dispatch' || inputs.publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ needs.agent.outputs.tag }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-agent
+          path: dist
       - name: Publish the release
         run: |
-          MODE="${{ steps.sign.outputs.mode }}"
+          MODE="${{ needs.agent.outputs.mode }}"
           if [ "$MODE" = developer-id ]; then
             NOTES="Signed with the ourostack Developer ID and notarized. macOS keeps the Accessibility grant across updates."
           else
