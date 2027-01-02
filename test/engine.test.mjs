@@ -153,4 +153,7 @@ test('the agent builds ad-hoc into a bundle whose manifest matches its archive',
   assert.equal(spawnSync('/usr/bin/tar', ['-xzf', path.join(out, TGZ_NAME), '-C', x]).status, 0);
   const v = spawnSync('/usr/bin/codesign', ['-dv', path.join(x, 'Ouro Reins Agent.app')], { encoding: 'utf8' });
   assert.match(v.stderr, new RegExp(`Identifier=${LABEL.replace(/\./g, '\\.')}`));
+  const target = spawnSync('/usr/bin/otool', ['-l', path.join(x, 'Ouro Reins Agent.app/Contents/MacOS/ouro-reins-agent')], { encoding: 'utf8' });
+  assert.equal(target.status, 0, target.stderr);
+  assert.match(target.stdout, /minos 14\.0(?:\s|$)/, 'the executable, not just its plist, supports macOS 14');
 });
