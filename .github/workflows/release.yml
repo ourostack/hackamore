@@ -21,7 +21,7 @@ on:
 permissions:
   contents: write
 concurrency:
-  group: release
+  group: ${{ github.event_name == 'workflow_dispatch' && !inputs.publish && format('release-validation-{0}', github.ref) || 'release' }}
   cancel-in-progress: false
 jobs:
   agent:
