@@ -137,7 +137,7 @@ jobs:
         with:
           name: release-agent
           path: dist
-      - name: Run the exact archive without a grant or compiler
+      - name: Run the exact archive without compiling or changing grants
         env:
           HACKAMORE_TEST_ARCHIVE: dist
         run: node --test test/agent-archive.test.mjs
